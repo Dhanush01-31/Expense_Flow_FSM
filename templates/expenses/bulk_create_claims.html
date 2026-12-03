@@ -31,7 +31,12 @@
           </div>
         </div>
 
-        <form method="post" enctype="multipart/form-data">
+        <form
+          method="post"
+          enctype="multipart/form-data"
+          data-bulk-upload="true"
+          data-progress-url="{% url 'expenses:bulk_upload_progress' %}"
+        >
           {% csrf_token %}
 
           <div class="mb-4">
@@ -46,7 +51,8 @@
               accept=".xlsx,.csv"
               required
             >
-            <div class="form-text">Only .xlsx and .csv files are accepted.</div>
+            <div class="form-text">Only .xlsx and .csv files are accepted. Valid rows will be saved; any rows with errors will be shown to you.</div>
+            {% include 'expenses/includes/bulk_upload_progress_bar.html' %}
           </div>
 
           <div class="d-flex gap-2 justify-content-end">

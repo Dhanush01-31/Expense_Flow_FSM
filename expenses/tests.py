@@ -1,0 +1,454 @@
+import io
+from decimal import Decimal
+
+import openpyxl
+from django.contrib.auth import get_user_model
+from django.contrib.auth.models import Group
+from django.core.cache import cache
+from django.core.files.uploadedfile import SimpleUploadedFile
+from django.test import TestCase
+from django.urls import reverse
+
+from .models import BulkUploadLog, Claim
+
+User = get_user_model()
+
+
+def _make_xlsx_upload(filename, headers, rows):
+    """Build an in-memory .xlsx SimpleUploadedFile for upload tests."""
+    wb = openpyxl.Workbook()
+    ws = wb.active
+    ws.append(headers)
+    for row in rows:
+        ws.append(row)
+    buf = io.BytesIO()
+    wb.save(buf)
+    buf.seek(0)
+    return SimpleUploadedFile(
+        filename,
+        buf.read(),
+        content_type='application/vnd.openxmlformats-officedocument.spreadsheetml.sheet',
+    )
+
+
+class BulkUploadClaimsAndProgressTests(TestCase):
+    """Verify partial-save bulk claim creation, atomic decisions, and progress polling."""
+
+    def setUp(self):
+        cache.clear()
+        self.employee_group, _ = Group.objects.get_or_create(name='Employee')
+        self.manager_group, _ = Group.objects.get_or_create(name='Manager')
+
+        self.employee = User.objects.create_user(username='emp1', password='pw')
+        self.employee.groups.add(self.employee_group)
+
+        self.other_employee = User.objects.create_user(username='emp2', password='pw')
+        self.other_employee.groups.add(self.employee_group)
+
+        self.manager = User.objects.create_user(username='mgr1', password='pw')
+        self.manager.groups.add(self.manager_group)
+
+    def test_partial_claim_upload_saves_valid_rows_and_shows_errors(self):
+        self.client.force_login(self.employee)
+        upload = _make_xlsx_upload(
+            'mixed_claims.xlsx',
+            ['title', 'claim_types', 'amount', 'description'],
+            [
+                ['Team Lunch', 'Food', 45.50, 'Lunch with team'],
+                ['', 'Food', 20.00, 'Missing title'],
+                ['Hotel Stay', 'Accommodation', 320.00, 'Client trip'],
+                ['Invalid Category', 'Travel', 100.00, 'Unsupported type'],
+                ['Office Paper', 'Office Use', 18.25, 'A4 reams'],
+            ],
+        )
+
+        response = self.client.post(
+            reverse('expenses:bulk_create_claims'),
+            {'file': upload},
+            follow=True,
+        )
+
+        self.assertRedirects(response, reverse('expenses:bulk_upload_errors'))
+        self.assertEqual(Claim.objects.count(), 3)
+        self.assertEqual(
+            set(Claim.objects.values_list('title', flat=True)),
+            {'Team Lunch', 'Hotel Stay', 'Office Paper'},
+        )
+
+        content = response.content.decode()
+        self.assertIn('3 valid claim(s) saved.', content)
+        self.assertIn('Partially Imported', content)
+        self.assertIn('View Saved Claims (3)', content)
+        self.assertIn('Title is mandatory.', content)
+        self.assertIn('Invalid claim_types', content)
+
+    def test_all_invalid_claims_saves_nothing_and_shows_errors(self):
+        self.client.force_login(self.employee)
+        upload = _make_xlsx_upload(
+            'all_invalid.xlsx',
+            ['title', 'claim_types', 'amount', 'description'],
+            [
+                ['Bad Amount', 'Food', -10, 'Negative amount'],
+                ['Missing Desc', 'Food', 25, ''],
+            ],
+        )
+
+        response = self.client.post(
+            reverse('expenses:bulk_create_claims'),
+            {'file': upload},
+            follow=True,
+        )
+
+        self.assertRedirects(response, reverse('expenses:bulk_upload_errors'))
+        self.assertEqual(Claim.objects.count(), 0)
+        content = response.content.decode()
+        self.assertIn('No Claims Imported', content)
+        self.assertIn('No claims were imported.', content)
+
+    def test_all_valid_claims_redirects_to_my_claims(self):
+        self.client.force_login(self.manager)
+        upload = _make_xlsx_upload(
+            'all_valid.xlsx',
+            ['title', 'claim_types', 'amount', 'description'],
+            [
+                ['Printer Toner', 'Office Use', 99.95, 'Laser toner'],
+                ['Warehouse Labels', 'Inventory', 40.00, 'Shipping labels'],
+            ],
+        )
+
+        response = self.client.post(
+            reverse('expenses:bulk_create_claims'),
+            {'file': upload},
+        )
+
+        self.assertRedirects(response, reverse('expenses:my_claims'))
+        self.assertEqual(Claim.objects.count(), 2)
+        self.assertTrue(
+            all(
+                status == Claim.Status.SUPERADMIN_PENDING
+                for status in Claim.objects.values_list('status', flat=True)
+            )
+        )
+
+    def test_ajax_upload_returns_json_and_tracks_user_scoped_progress(self):
+        self.client.force_login(self.employee)
+        upload = _make_xlsx_upload(
+            'ajax_mixed.xlsx',
+            ['title', 'claim_types', 'amount', 'description'],
+            [
+                ['Valid Snack', 'Food', 15.00, 'Snacks'],
+                ['Bad Row', 'Food', 'not-a-number', 'Broken amount'],
+            ],
+        )
+
+        response = self.client.post(
+            reverse('expenses:bulk_create_claims'),
+            {'file': upload, 'upload_id': 'upload-abc-123'},
+            HTTP_X_REQUESTED_WITH='XMLHttpRequest',
+        )
+
+        self.assertEqual(response.status_code, 200)
+        payload = response.json()
+        self.assertTrue(payload['ok'])
+        self.assertEqual(payload['mode'], 'create')
+        self.assertEqual(payload['redirect_url'], reverse('expenses:bulk_upload_errors'))
+        self.assertEqual(payload['error_url'], reverse('expenses:bulk_upload_errors'))
+        self.assertEqual(payload['primary_url'], reverse('expenses:my_claims'))
+        self.assertEqual(payload['status_tone'], 'warning')
+        self.assertEqual(
+            payload['stats'],
+            {
+                'filename': 'ajax_mixed.xlsx',
+                'total_rows': 2,
+                'success_count': 1,
+                'error_count': 1,
+            },
+        )
+        self.assertEqual(Claim.objects.count(), 1)
+
+        # Closing the modal without redirecting must not leak stale messages
+        self.assertEqual(len(list(response.wsgi_request._messages)), 0)
+
+        progress_resp = self.client.get(
+            reverse('expenses:bulk_upload_progress'),
+            {'upload_id': 'upload-abc-123'},
+        )
+        self.assertEqual(progress_resp.status_code, 200)
+        progress = progress_resp.json()
+        self.assertEqual(progress['phase'], 'done')
+        self.assertEqual(progress['percent'], 100)
+        self.assertEqual(progress['total'], 2)
+        self.assertEqual(progress['valid_count'], 1)
+        self.assertEqual(progress['error_count'], 1)
+
+        # Another user must not read the first user's upload progress
+        self.client.force_login(self.other_employee)
+        other_resp = self.client.get(
+            reverse('expenses:bulk_upload_progress'),
+            {'upload_id': 'upload-abc-123'},
+        )
+        self.assertEqual(other_resp.status_code, 200)
+        self.assertEqual(other_resp.json()['phase'], 'pending')
+        self.assertEqual(other_resp.json()['percent'], 0)
+
+        # Invalid upload_id returns HTTP 400
+        bad_resp = self.client.get(
+            reverse('expenses:bulk_upload_progress'),
+            {'upload_id': '../invalid'},
+        )
+        self.assertEqual(bad_resp.status_code, 400)
+
+    def test_ajax_early_error_returns_400_without_persisting_session_messages(self):
+        self.client.force_login(self.employee)
+        bad_file = SimpleUploadedFile('notes.txt', b'hello', content_type='text/plain')
+
+        response = self.client.post(
+            reverse('expenses:bulk_create_claims'),
+            {'file': bad_file, 'upload_id': 'bad-ext-1'},
+            HTTP_X_REQUESTED_WITH='XMLHttpRequest',
+        )
+
+        self.assertEqual(response.status_code, 400)
+        self.assertFalse(response.json()['ok'])
+        self.assertIn('.xlsx and .csv', response.json()['error'])
+
+        # Next page load should not show a leftover error message from the AJAX 400
+        get_page = self.client.get(reverse('expenses:bulk_create_claims'))
+        self.assertNotIn('Only .xlsx and .csv files are allowed.', get_page.content.decode())
+
+    def test_bulk_decisions_keeps_atomic_rollback_and_supports_ajax_progress(self):
+        c1 = Claim.objects.create(
+            title='Valid Emp Claim',
+            claim_types=Claim.ClaimTypes.FOOD,
+            user=self.employee,
+            amount=Decimal('50.00'),
+            description='Lunch',
+        )
+        c2 = Claim.objects.create(
+            title='Manager Self Claim',
+            claim_types=Claim.ClaimTypes.FOOD,
+            user=self.manager,
+            amount=Decimal('30.00'),
+            description='Coffee',
+        )
+
+        self.client.force_login(self.manager)
+        upload = _make_xlsx_upload(
+            'decisions.xlsx',
+            ['claim_id', 'actions'],
+            [
+                [c1.pk, 'Finance Pending'],
+                [c2.pk, 'Finance Pending'],
+            ],
+        )
+
+        with self.assertLogs('expenses', level='WARNING') as log_cm:
+            response = self.client.post(
+                reverse('expenses:manager_bulk_decisions'),
+                {'file': upload, 'upload_id': 'decision-upload-1'},
+                HTTP_X_REQUESTED_WITH='XMLHttpRequest',
+            )
+        self.assertTrue(any('ROLLED BACK' in line for line in log_cm.output))
+
+        self.assertEqual(response.status_code, 200)
+        payload = response.json()
+        self.assertTrue(payload['ok'])
+        self.assertEqual(payload['mode'], 'decisions')
+        self.assertEqual(payload['status_tone'], 'danger')
+        self.assertEqual(payload['redirect_url'], reverse('expenses:bulk_upload_errors'))
+        self.assertEqual(payload['error_url'], reverse('expenses:bulk_upload_errors'))
+        self.assertIsNone(payload['primary_url'])
+        self.assertEqual(payload['stats']['approved_count'], 0)
+        self.assertEqual(payload['stats']['rejected_count'], 0)
+        self.assertEqual(payload['stats']['error_count'], 1)
+
+        c1.refresh_from_db()
+        c2.refresh_from_db()
+        self.assertEqual(c1.status, Claim.Status.MANAGER_PENDING)
+        self.assertEqual(c2.status, Claim.Status.MANAGER_PENDING)
+
+        errors_page = self.client.get(payload['redirect_url'])
+        content = errors_page.content.decode()
+        self.assertIn('No decisions were applied (rolled back).', content)
+        self.assertIn('Rolled Back', content)
+
+        log = BulkUploadLog.objects.get(user=self.manager)
+        self.assertEqual(log.outcome, BulkUploadLog.Outcome.ROLLED_BACK)
+        self.assertEqual(log.saved_count, 0)
+        self.assertEqual(log.error_count, 1)
+
+    def test_dashboard_cards_show_cumulative_bulk_upload_counts(self):
+        self.client.force_login(self.employee)
+
+        initial_resp = self.client.get(reverse('expenses:dashboard'))
+        self.assertEqual(initial_resp.status_code, 200)
+        self.assertEqual(initial_resp.context['bulk_upload_stats']['upload_count'], 0)
+        self.assertEqual(initial_resp.context['bulk_upload_stats']['total_rows'], 0)
+        self.assertEqual(initial_resp.context['bulk_upload_stats']['saved_rows'], 0)
+        self.assertEqual(initial_resp.context['bulk_upload_stats']['error_rows'], 0)
+
+        upload_1 = _make_xlsx_upload(
+            'batch1.xlsx',
+            ['title', 'claim_types', 'amount', 'description'],
+            [
+                ['Taxi Fare', 'Others', 25.00, 'Airport cab'],
+                ['', 'Food', 10.00, 'Missing title'],
+                ['Lunch', 'Food', 30.00, 'Team lunch'],
+            ],
+        )
+        self.client.post(reverse('expenses:bulk_create_claims'), {'file': upload_1})
+
+        upload_2 = _make_xlsx_upload(
+            'batch2.xlsx',
+            ['title', 'claim_types', 'amount', 'description'],
+            [
+                ['Hotel', 'Accommodation', 200.00, 'Client hotel'],
+                ['Markers', 'Office Use', 12.00, 'Whiteboard markers'],
+            ],
+        )
+        self.client.post(reverse('expenses:bulk_create_claims'), {'file': upload_2})
+
+        dash_resp = self.client.get(reverse('expenses:dashboard'))
+        stats = dash_resp.context['bulk_upload_stats']
+        self.assertEqual(stats['upload_count'], 2)
+        self.assertEqual(stats['claims_uploads'], 2)
+        self.assertEqual(stats['decision_uploads'], 0)
+        self.assertEqual(stats['total_rows'], 5)
+        self.assertEqual(stats['saved_rows'], 4)
+        self.assertEqual(stats['error_rows'], 1)
+        self.assertEqual(dash_resp.context['last_bulk_upload'].filename, 'batch2.xlsx')
+
+        html = dash_resp.content.decode()
+        self.assertIn('Bulk Upload Summary', html)
+        self.assertIn('Total Bulk Uploads', html)
+        self.assertIn('Claims: 2 · Decisions: 0', html)
+        self.assertIn('batch2.xlsx', html)
+
+        # Other user's dashboard counts remain isolated
+        self.client.force_login(self.other_employee)
+        other_dash = self.client.get(reverse('expenses:dashboard'))
+        self.assertEqual(other_dash.context['bulk_upload_stats']['upload_count'], 0)
+
+    def test_dashboard_includes_decision_upload_counts_and_skips(self):
+        c1 = Claim.objects.create(
+            title='Emp Claim 1',
+            claim_types=Claim.ClaimTypes.FOOD,
+            user=self.employee,
+            amount=Decimal('45.00'),
+            description='Dinner',
+        )
+        self.client.force_login(self.manager)
+
+        decision_file_1 = _make_xlsx_upload(
+            'mgr_batch1.xlsx',
+            ['claim_id', 'actions'],
+            [[c1.pk, 'Finance Pending']],
+        )
+        with self.assertLogs('expenses', level='INFO'):
+            self.client.post(
+                reverse('expenses:manager_bulk_decisions'),
+                {'file': decision_file_1},
+            )
+
+        # Re-upload the same file -> 1 skipped idempotent
+        decision_file_2 = _make_xlsx_upload(
+            'mgr_batch2.xlsx',
+            ['claim_id', 'actions'],
+            [[c1.pk, 'Finance Pending']],
+        )
+        with self.assertLogs('expenses', level='INFO'):
+            self.client.post(
+                reverse('expenses:manager_bulk_decisions'),
+                {'file': decision_file_2},
+            )
+
+        dash_resp = self.client.get(reverse('expenses:dashboard'))
+        stats = dash_resp.context['bulk_upload_stats']
+        self.assertEqual(stats['upload_count'], 2)
+        self.assertEqual(stats['decision_uploads'], 2)
+        self.assertEqual(stats['total_rows'], 2)
+        self.assertEqual(stats['saved_rows'], 1)
+        self.assertEqual(stats['skipped_rows'], 1)
+        self.assertEqual(stats['error_rows'], 0)
+        self.assertIn('Skipped (already processed): 1', dash_resp.content.decode())
+
+    def test_ajax_decisions_modal_returns_approved_and_rejected_counts(self):
+        c1 = Claim.objects.create(
+            title='Approve Claim 1',
+            claim_types=Claim.ClaimTypes.FOOD,
+            user=self.employee,
+            amount=Decimal('25.00'),
+            description='Breakfast',
+        )
+        c2 = Claim.objects.create(
+            title='Approve Claim 2',
+            claim_types=Claim.ClaimTypes.OTHERS,
+            user=self.employee,
+            amount=Decimal('35.00'),
+            description='Cab',
+        )
+        c3 = Claim.objects.create(
+            title='Reject Claim 3',
+            claim_types=Claim.ClaimTypes.OFFICE_USE,
+            user=self.employee,
+            amount=Decimal('60.00'),
+            description='Personal mouse',
+        )
+        c4 = Claim.objects.create(
+            title='Already Approved Claim 4',
+            claim_types=Claim.ClaimTypes.FOOD,
+            user=self.employee,
+            amount=Decimal('15.00'),
+            description='Tea',
+            status=Claim.Status.FINANCE_PENDING,
+            manager_approval=self.manager,
+        )
+
+        self.client.force_login(self.manager)
+        upload = _make_xlsx_upload(
+            'mgr_mixed_decisions.xlsx',
+            ['claim_id', 'actions'],
+            [
+                [c1.pk, 'Finance Pending'],
+                [c2.pk, 'Finance Pending'],
+                [c3.pk, 'Rejected'],
+                [c4.pk, 'Finance Pending'],
+            ],
+        )
+
+        with self.assertLogs('expenses', level='INFO'):
+            resp = self.client.post(
+                reverse('expenses:manager_bulk_decisions'),
+                {'file': upload, 'upload_id': 'decision-counts-1'},
+                HTTP_X_REQUESTED_WITH='XMLHttpRequest',
+            )
+
+        self.assertEqual(resp.status_code, 200)
+        payload = resp.json()
+        self.assertTrue(payload['ok'])
+        self.assertEqual(payload['mode'], 'decisions')
+        self.assertEqual(payload['status_tone'], 'success')
+        self.assertIsNone(payload['error_url'])
+        self.assertEqual(
+            payload['primary_url'],
+            reverse('expenses:manager_pending_list'),
+        )
+        self.assertEqual(
+            payload['stats'],
+            {
+                'filename': 'mgr_mixed_decisions.xlsx',
+                'total_rows': 4,
+                'success_count': 3,
+                'approved_count': 2,
+                'rejected_count': 1,
+                'skipped_count': 1,
+                'error_count': 0,
+            },
+        )
+        self.assertIn('2 approved, 1 rejected', payload['summary_text'])
+
+        # Both upload pages render the shared Bootstrap result modal
+        create_html = self.client.get(reverse('expenses:bulk_create_claims')).content.decode()
+        mgr_html = self.client.get(reverse('expenses:manager_pending_list')).content.decode()
+        self.assertIn('id="bulkResultModal"', create_html)
+        self.assertIn('id="bulkResultModal"', mgr_html)

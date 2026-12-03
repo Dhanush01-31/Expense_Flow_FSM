@@ -49,6 +49,59 @@
   </div>
 </div>
 
+<div class="d-flex flex-wrap justify-content-between align-items-center gap-2 mb-2">
+  <h2 class="h6 fw-semibold text-muted mb-0">Bulk Upload Summary <span class="fw-normal">(All Uploads)</span></h2>
+  {% if last_bulk_upload %}
+    <span class="text-muted small">
+      Latest: <strong>{{ last_bulk_upload.filename }}</strong> ({{ last_bulk_upload.get_outcome_display }})
+    </span>
+  {% endif %}
+</div>
+<div class="row g-3 mb-4">
+  <div class="col-12 col-sm-6 col-xl-3">
+    <div class="card border-0 shadow-sm h-100">
+      <div class="card-body">
+        <div class="text-muted small mb-1">Total Bulk Uploads</div>
+        <div class="fs-4 fw-semibold">{{ bulk_upload_stats.upload_count }}</div>
+        {% if bulk_upload_stats.upload_count > 0 %}
+          <div class="text-muted small mt-1">
+            Claims: {{ bulk_upload_stats.claims_uploads }} · Decisions: {{ bulk_upload_stats.decision_uploads }}
+          </div>
+        {% endif %}
+      </div>
+    </div>
+  </div>
+  <div class="col-12 col-sm-6 col-xl-3">
+    <div class="card border-0 shadow-sm h-100">
+      <div class="card-body">
+        <div class="text-muted small mb-1">Uploaded Rows</div>
+        <div class="fs-4 fw-semibold text-primary">{{ bulk_upload_stats.total_rows }}</div>
+      </div>
+    </div>
+  </div>
+  <div class="col-12 col-sm-6 col-xl-3">
+    <div class="card border-0 shadow-sm h-100">
+      <div class="card-body">
+        <div class="text-muted small mb-1">Saved / Applied</div>
+        <div class="fs-4 fw-semibold text-success">{{ bulk_upload_stats.saved_rows }}</div>
+        {% if bulk_upload_stats.skipped_rows > 0 %}
+          <div class="text-muted small mt-1">
+            Skipped (already processed): {{ bulk_upload_stats.skipped_rows }}
+          </div>
+        {% endif %}
+      </div>
+    </div>
+  </div>
+  <div class="col-12 col-sm-6 col-xl-3">
+    <div class="card border-0 shadow-sm h-100">
+      <div class="card-body">
+        <div class="text-muted small mb-1">Error Rows</div>
+        <div class="fs-4 fw-semibold text-danger">{{ bulk_upload_stats.error_rows }}</div>
+      </div>
+    </div>
+  </div>
+</div>
+
 <div class="card border-0 shadow-lg">
   <div class="card-header bg-white py-3 d-flex flex-wrap justify-content-between align-items-center gap-2">
     <h2 class="h6 fw-semibold mb-0">My Recent Claims</h2>

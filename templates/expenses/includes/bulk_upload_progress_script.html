@@ -1,0 +1,346 @@
+<script>
+(function () {
+  const forms = document.querySelectorAll('form[data-bulk-upload]');
+  if (!forms.length) return;
+
+  const modalEl = document.getElementById('bulkResultModal');
+  const modalBadge = document.getElementById('bulkResultBadge');
+  const modalTitle = document.getElementById('bulkResultModalLabel');
+  const modalMeta = document.getElementById('bulkResultMeta');
+  const modalAlert = document.getElementById('bulkResultAlert');
+  const modalStats = document.getElementById('bulkResultStats');
+  const modalPrimaryBtn = document.getElementById('bulkResultPrimaryBtn');
+  const modalErrorBtn = document.getElementById('bulkResultErrorBtn');
+
+  let reloadUrlOnClose = null;
+  let navigatingFromModal = false;
+
+  if (modalEl) {
+    [modalPrimaryBtn, modalErrorBtn].forEach((btn) => {
+      if (!btn) return;
+      btn.addEventListener('click', () => {
+        navigatingFromModal = true;
+      });
+    });
+
+    modalEl.addEventListener('hidden.bs.modal', () => {
+      if (!navigatingFromModal && reloadUrlOnClose) {
+        const nextUrl = reloadUrlOnClose;
+        reloadUrlOnClose = null;
+        window.location.assign(nextUrl);
+      }
+      navigatingFromModal = false;
+      reloadUrlOnClose = null;
+    });
+  }
+
+  function makeUploadId() {
+    if (window.crypto && typeof window.crypto.randomUUID === 'function') {
+      return window.crypto.randomUUID();
+    }
+    return `${Date.now()}-${Math.random().toString(36).slice(2, 10)}`;
+  }
+
+  function buildStatCard(label, value, toneClass) {
+    const col = document.createElement('div');
+    col.className = 'col-6 col-sm-4';
+
+    const card = document.createElement('div');
+    card.className = 'border rounded p-2 text-center bg-light h-100';
+
+    const num = document.createElement('div');
+    num.className = `fs-5 fw-bold ${toneClass || 'text-dark'}`;
+    num.textContent = String(value);
+
+    const lbl = document.createElement('div');
+    lbl.className = 'text-muted small';
+    lbl.textContent = label;
+
+    card.appendChild(num);
+    card.appendChild(lbl);
+    col.appendChild(card);
+    return col;
+  }
+
+  function showResultModal(payload, onDoneReset) {
+    if (!modalEl || !window.bootstrap || typeof window.bootstrap.Modal !== 'function') {
+      window.location.assign(payload.redirect_url);
+      return;
+    }
+
+    const tone = payload.status_tone || 'success';
+    const stats = payload.stats || {};
+
+    const badgeClasses = {
+      success: 'badge bg-success',
+      warning: 'badge bg-warning text-dark',
+      danger: 'badge bg-danger',
+      info: 'badge bg-info text-dark',
+    };
+    const badgeLabels = {
+      success: 'Success',
+      warning: 'Partial',
+      danger: payload.mode === 'decisions' ? 'Rolled Back' : 'Failed',
+      info: 'Info',
+    };
+    const alertClasses = {
+      success: 'alert alert-success py-2 px-3 small mb-3',
+      warning: 'alert alert-warning py-2 px-3 small mb-3',
+      danger: 'alert alert-danger py-2 px-3 small mb-3',
+      info: 'alert alert-info py-2 px-3 small mb-3',
+    };
+
+    modalBadge.className = badgeClasses[tone] || badgeClasses.info;
+    modalBadge.textContent = badgeLabels[tone] || 'Done';
+    modalTitle.textContent = payload.title || 'Bulk Upload Complete';
+
+    const metaParts = [];
+    if (payload.stage) metaParts.push(`Stage: ${payload.stage}`);
+    if (stats.filename) metaParts.push(`File: ${stats.filename}`);
+    modalMeta.textContent = metaParts.join(' · ');
+
+    modalAlert.className = alertClasses[tone] || alertClasses.info;
+    modalAlert.textContent = payload.summary_text || '';
+
+    modalStats.replaceChildren();
+    if (payload.mode === 'decisions') {
+      modalStats.appendChild(buildStatCard('Total Rows', stats.total_rows ?? 0, 'text-dark'));
+      modalStats.appendChild(buildStatCard('Approved', stats.approved_count ?? 0, 'text-success'));
+      modalStats.appendChild(buildStatCard('Rejected', stats.rejected_count ?? 0, 'text-warning-emphasis'));
+      if ((stats.skipped_count ?? 0) > 0) {
+        modalStats.appendChild(buildStatCard('Skipped', stats.skipped_count, 'text-info-emphasis'));
+      }
+      modalStats.appendChild(buildStatCard('Errors', stats.error_count ?? 0, 'text-danger'));
+    } else {
+      modalStats.appendChild(buildStatCard('Total Rows', stats.total_rows ?? 0, 'text-dark'));
+      modalStats.appendChild(buildStatCard('Success (Saved)', stats.success_count ?? 0, 'text-success'));
+      modalStats.appendChild(buildStatCard('Errors', stats.error_count ?? 0, 'text-danger'));
+    }
+
+    if (payload.primary_url && payload.primary_label) {
+      modalPrimaryBtn.href = payload.primary_url;
+      modalPrimaryBtn.textContent = payload.primary_label;
+      modalPrimaryBtn.className = payload.error_url
+        ? 'btn btn-outline-success btn-sm'
+        : 'btn btn-primary btn-sm';
+      modalPrimaryBtn.classList.remove('d-none');
+    } else {
+      modalPrimaryBtn.classList.add('d-none');
+    }
+
+    if (payload.error_url) {
+      modalErrorBtn.href = payload.error_url;
+      modalErrorBtn.textContent = payload.error_label || 'View Error Rows';
+      modalErrorBtn.classList.remove('d-none');
+    } else {
+      modalErrorBtn.classList.add('d-none');
+    }
+
+    reloadUrlOnClose =
+      payload.mode === 'decisions' && tone === 'success'
+        ? payload.primary_url
+        : null;
+    navigatingFromModal = false;
+
+    if (typeof onDoneReset === 'function') {
+      onDoneReset();
+    }
+
+    const modalInstance = window.bootstrap.Modal.getOrCreateInstance(modalEl);
+    modalInstance.show();
+  }
+
+  forms.forEach((form) => {
+    const fileInput = form.querySelector('input[type="file"]');
+    const submitBtn = form.querySelector('button[type="submit"]');
+    const wrapper = form.querySelector('[data-bulk-progress-wrapper]');
+    const label = form.querySelector('[data-bulk-progress-label]');
+    const detail = form.querySelector('[data-bulk-progress-detail]');
+    const progressEl = form.querySelector('.progress');
+    const bar = form.querySelector('[data-bulk-progress-bar]');
+    const errorAlert = form.querySelector('[data-bulk-error-alert]');
+    const progressUrl = form.dataset.progressUrl;
+    const originalBtnHtml = submitBtn ? submitBtn.innerHTML : '';
+
+    if (!fileInput || !submitBtn || !wrapper || !bar) return;
+
+    function resetButton() {
+      submitBtn.disabled = false;
+      submitBtn.innerHTML = originalBtnHtml;
+    }
+
+    window.addEventListener('pageshow', (event) => {
+      if (event.persisted) {
+        resetButton();
+        wrapper.classList.add('d-none');
+      }
+    });
+
+    form.addEventListener('submit', (event) => {
+      if (!fileInput.files || fileInput.files.length === 0) {
+        return;
+      }
+
+      event.preventDefault();
+
+      const uploadId = makeUploadId();
+      const formData = new FormData(form);
+      formData.append('upload_id', uploadId);
+
+      submitBtn.disabled = true;
+      submitBtn.innerHTML = '<span class="spinner-border spinner-border-sm me-1" role="status" aria-hidden="true"></span>Uploading...';
+
+      if (errorAlert) {
+        errorAlert.classList.add('d-none');
+        errorAlert.textContent = '';
+      }
+
+      wrapper.classList.remove('d-none');
+      bar.className = 'progress-bar progress-bar-striped progress-bar-animated fw-semibold';
+      let maxPercent = 0;
+
+      function updateProgress(percent, message, detailText) {
+        const clamped = Math.max(maxPercent, Math.min(100, Math.round(percent)));
+        maxPercent = clamped;
+        bar.style.width = `${clamped}%`;
+        bar.textContent = `${clamped}%`;
+        if (progressEl) {
+          progressEl.setAttribute('aria-valuenow', String(clamped));
+        }
+        if (message && label) {
+          label.textContent = message;
+        }
+        if (detail && detailText !== undefined) {
+          detail.textContent = detailText;
+        }
+      }
+
+      function showError(message) {
+        bar.classList.remove('progress-bar-animated');
+        bar.classList.add('bg-danger');
+        if (label) {
+          label.textContent = 'Upload failed';
+        }
+        if (errorAlert) {
+          errorAlert.textContent = message;
+          errorAlert.classList.remove('d-none');
+        }
+        resetButton();
+      }
+
+      updateProgress(2, 'Starting upload...', '');
+
+      let pollTimer = null;
+      let pollInFlight = false;
+      let finished = false;
+
+      function stopPolling() {
+        finished = true;
+        if (pollTimer !== null) {
+          window.clearInterval(pollTimer);
+          pollTimer = null;
+        }
+      }
+
+      function pollProgress() {
+        if (finished || pollInFlight || !progressUrl) return;
+        pollInFlight = true;
+        fetch(`${progressUrl}?upload_id=${encodeURIComponent(uploadId)}`, {
+          credentials: 'same-origin',
+          headers: { 'X-Requested-With': 'XMLHttpRequest' },
+        })
+          .then((resp) => (resp.ok ? resp.json() : null))
+          .then((data) => {
+            if (finished || !data || data.phase === 'pending') return;
+            let detailParts = '';
+            if (data.total > 0) {
+              detailParts = `${data.processed}/${data.total} rows · Valid: ${data.valid_count} · Errors: ${data.error_count}`;
+            }
+            updateProgress(data.percent || maxPercent, data.message || 'Processing...', detailParts);
+          })
+          .catch(() => {})
+          .finally(() => {
+            pollInFlight = false;
+          });
+      }
+
+      function startPolling() {
+        if (finished || pollTimer !== null || !progressUrl) return;
+        pollProgress();
+        pollTimer = window.setInterval(pollProgress, 150);
+      }
+
+      const xhr = new XMLHttpRequest();
+      const actionUrl = form.getAttribute('action') || window.location.href;
+      xhr.open((form.method || 'POST').toUpperCase(), actionUrl, true);
+      xhr.setRequestHeader('X-Requested-With', 'XMLHttpRequest');
+
+      xhr.upload.addEventListener('progress', (uploadEvent) => {
+        if (finished) return;
+        if (uploadEvent.lengthComputable && uploadEvent.total > 0) {
+          const uploadPct = Math.max(5, Math.round((uploadEvent.loaded / uploadEvent.total) * 30));
+          const kbDone = Math.round(uploadEvent.loaded / 1024);
+          const kbTotal = Math.max(1, Math.round(uploadEvent.total / 1024));
+          updateProgress(uploadPct, 'Uploading file...', `${kbDone} / ${kbTotal} KB`);
+        } else {
+          updateProgress(15, 'Uploading file...', '');
+        }
+      });
+
+      xhr.upload.addEventListener('load', () => {
+        if (finished) return;
+        updateProgress(32, 'Processing spreadsheet...', '');
+        startPolling();
+      });
+
+      xhr.onload = () => {
+        stopPolling();
+        let payload = null;
+        try {
+          payload = JSON.parse(xhr.responseText);
+        } catch (err) {
+          payload = null;
+        }
+
+        if (xhr.status >= 200 && xhr.status < 300 && payload && payload.ok && payload.redirect_url) {
+          bar.classList.remove('progress-bar-animated');
+          if (payload.status_tone === 'warning') {
+            bar.classList.add('bg-warning', 'text-dark');
+          } else if (payload.status_tone === 'danger') {
+            bar.classList.add('bg-danger');
+          } else if (payload.status_tone === 'info') {
+            bar.classList.add('bg-info', 'text-dark');
+          } else {
+            bar.classList.add('bg-success');
+          }
+          updateProgress(100, payload.summary_text || 'Upload complete!');
+          window.setTimeout(() => {
+            showResultModal(payload, () => {
+              resetButton();
+              fileInput.value = '';
+            });
+          }, 250);
+          return;
+        }
+
+        const errMsg = (payload && payload.error)
+          ? payload.error
+          : 'Could not process the uploaded file. Please try again.';
+        showError(errMsg);
+      };
+
+      xhr.onerror = () => {
+        stopPolling();
+        showError('Network error occurred during upload. Please try again.');
+      };
+
+      xhr.onabort = () => {
+        stopPolling();
+        showError('Upload was cancelled.');
+      };
+
+      xhr.send(formData);
+    });
+  });
+})();
+</script>

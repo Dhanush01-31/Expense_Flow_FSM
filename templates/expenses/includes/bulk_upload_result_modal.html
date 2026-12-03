@@ -1,0 +1,29 @@
+<div
+  class="modal fade"
+  id="bulkResultModal"
+  tabindex="-1"
+  aria-labelledby="bulkResultModalLabel"
+  aria-hidden="true"
+>
+  <div class="modal-dialog modal-dialog-centered">
+    <div class="modal-content border-0 shadow-lg">
+      <div class="modal-header border-bottom">
+        <div class="d-flex align-items-center gap-2">
+          <span class="badge" id="bulkResultBadge">Complete</span>
+          <h5 class="modal-title h6 fw-bold mb-0" id="bulkResultModalLabel">Bulk Upload Result</h5>
+        </div>
+        <button type="button" class="btn-close" data-bs-dismiss="modal" aria-label="Close"></button>
+      </div>
+      <div class="modal-body">
+        <p class="text-muted small mb-2" id="bulkResultMeta"></p>
+        <div class="alert py-2 px-3 small mb-3" id="bulkResultAlert" role="alert"></div>
+        <div class="row g-2" id="bulkResultStats"></div>
+      </div>
+      <div class="modal-footer border-top">
+        <button type="button" class="btn btn-outline-secondary btn-sm" data-bs-dismiss="modal">Close</button>
+        <a href="#" class="btn btn-sm d-none" id="bulkResultPrimaryBtn">Continue</a>
+        <a href="#" class="btn btn-danger btn-sm d-none" id="bulkResultErrorBtn">View Error Rows</a>
+      </div>
+    </div>
+  </div>
+</div>

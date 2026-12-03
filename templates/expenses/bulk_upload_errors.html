@@ -10,16 +10,59 @@
       <h1 class="h5 fw-bold mb-1">Bulk Upload Validation Errors</h1>
       <p class="text-muted small mb-0">
         {% if filename %}File: <strong>{{ filename }}</strong> — {% endif %}
-        No claims were imported. Fix the rows below and upload again.
+        {% if upload_summary and upload_summary.mode == 'create' %}
+          {% if upload_summary.created_count > 0 %}
+            <strong class="text-success">{{ upload_summary.created_count }} valid claim(s) saved.</strong>
+            Only the {{ upload_summary.error_count }} error row(s) below were not imported — fix and upload only those rows.
+          {% else %}
+            No claims were imported. Fix the rows below and upload again.
+          {% endif %}
+        {% elif upload_summary %}
+          No decisions were applied (rolled back). Fix the rows below and upload again.
+        {% else %}
+          No claims were imported. Fix the rows below and upload again.
+        {% endif %}
       </p>
     </div>
     <div class="d-flex flex-wrap align-items-center gap-2">
       {% include 'expenses/includes/table_search.html' with placeholder='Search errors...' %}
       <span class="badge bg-danger">{{ page_obj.paginator.count }} Error Rows</span>
-      <a href="{% url 'expenses:bulk_create_claims' %}" class="btn btn-primary btn-sm">Upload Corrected File</a>
+      {% if upload_summary and upload_summary.mode == 'create' and upload_summary.created_count > 0 %}
+        <a href="{% url 'expenses:my_claims' %}" class="btn btn-outline-success btn-sm">
+          View Saved Claims ({{ upload_summary.created_count }})
+        </a>
+      {% endif %}
+      <a href="{{ back_url }}" class="btn btn-primary btn-sm">{{ back_label }}</a>
     </div>
   </div>
   <div class="card-body p-0">
+    {% if upload_summary %}
+    <div class="bg-light border-bottom px-3 px-md-4 py-2 small d-flex flex-wrap gap-3 align-items-center">
+      {% if upload_summary.mode == 'create' %}
+        <span>
+          <strong>Outcome:</strong>
+          {% if upload_summary.created_count > 0 %}
+            <span class="badge bg-warning text-dark">{{ upload_summary.outcome }}</span>
+          {% else %}
+            <span class="badge bg-danger">{{ upload_summary.outcome }}</span>
+          {% endif %}
+        </span>
+        <span><strong>Uploaded By:</strong> {{ upload_summary.uploaded_by }}</span>
+        <span><strong>Total Rows:</strong> {{ upload_summary.total_rows }}</span>
+        <span><strong>Saved Claims:</strong> <span class="text-success fw-semibold">{{ upload_summary.created_count }}</span></span>
+        <span><strong>Errors:</strong> <span class="text-danger fw-semibold">{{ upload_summary.error_count }}</span></span>
+        <span class="text-muted ms-auto">{{ upload_summary.timestamp }}</span>
+      {% else %}
+        <span><strong>Outcome:</strong> <span class="badge bg-danger">{{ upload_summary.outcome }}</span></span>
+        <span><strong>Stage:</strong> {{ upload_summary.stage }}</span>
+        <span><strong>Reviewer:</strong> {{ upload_summary.reviewed_by }}</span>
+        <span><strong>Action Rows:</strong> {{ upload_summary.total_action_rows }}</span>
+        <span><strong>Skipped (Already Processed):</strong> {{ upload_summary.skipped_count }}</span>
+        <span><strong>Errors:</strong> {{ upload_summary.error_count }}</span>
+        <span class="text-muted ms-auto">{{ upload_summary.timestamp }}</span>
+      {% endif %}
+    </div>
+    {% endif %}
     <div class="table-responsive">
       <table class="table table-hover align-middle mb-0">
         <thead class="table-light">

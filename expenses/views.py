@@ -1,6 +1,8 @@
 import csv
 import io
+import logging
 import math
+import re
 from decimal import Decimal, InvalidOperation
 
 import openpyxl
@@ -8,18 +10,120 @@ from django.conf import settings
 from django.contrib import messages
 from django.contrib.auth import login, logout
 from django.contrib.auth.decorators import login_required
+from django.core.cache import cache
 from django.core.paginator import Paginator
-from django.db.models import Q
-from django.http import HttpResponse
+from django.db import transaction
+from django.db.models import Count, Q, Sum
+from django.db.models.functions import Coalesce
+from django.http import HttpResponse, JsonResponse
 from django.shortcuts import get_object_or_404, redirect, render
+from django.urls import reverse
+from django.utils import timezone
 from django.utils.http import url_has_allowed_host_and_scheme
 from django.views.decorators.http import require_POST
-from django_fsm import can_proceed
+from django_fsm import ConcurrentTransition, can_proceed, has_transition_perm
 from openpyxl.styles import Font, PatternFill
+from openpyxl.utils import get_column_letter
+from openpyxl.worksheet.datavalidation import DataValidation
 
 from .forms import ClaimForm, LoginForm
-from .models import Claim
+from .models import BulkUploadLog, Claim
 from .roles import is_finance_manager, is_manager, is_superadmin
+
+logger = logging.getLogger(__name__)
+
+
+class _BulkDecisionRollback(Exception):
+    """Signal an atomic transaction rollback when bulk decision conflicts occur."""
+
+
+_UPLOAD_ID_RE = re.compile(r'^[A-Za-z0-9_-]{1,64}$')
+_BULK_SESSION_KEYS = (
+    'bulk_upload_errors',
+    'bulk_upload_filename',
+    'bulk_upload_back_url',
+    'bulk_upload_back_label',
+    'bulk_upload_summary',
+)
+
+
+def _is_ajax_request(request):
+    """Return True when the request was initiated via XMLHttpRequest."""
+    return request.headers.get('X-Requested-With') == 'XMLHttpRequest'
+
+
+def _bulk_ajax_response(
+    *,
+    mode,
+    redirect_url,
+    primary_url,
+    primary_label,
+    status_tone,
+    title,
+    summary_text,
+    stats,
+    stage='',
+    error_url=None,
+    error_label=None,
+):
+    """Build a standardized JSON response payload for the bulk upload result modal."""
+    return JsonResponse(
+        {
+            'ok': True,
+            'mode': mode,
+            'stage': stage,
+            'redirect_url': redirect_url,
+            'primary_url': primary_url,
+            'primary_label': primary_label,
+            'error_url': error_url,
+            'error_label': error_label,
+            'status_tone': status_tone,
+            'title': title,
+            'summary_text': summary_text,
+            'stats': stats,
+        }
+    )
+
+
+def _clear_bulk_upload_session(request):
+    """Remove any previous bulk upload errors and summary from the session."""
+    for key in _BULK_SESSION_KEYS:
+        request.session.pop(key, None)
+
+
+def _build_progress_key(user_id, upload_id):
+    """Return a user-scoped cache key for tracking bulk upload progress."""
+    return f'bulk_upload_progress:{user_id}:{upload_id}'
+
+
+def _set_upload_progress(
+    user_id,
+    upload_id,
+    *,
+    phase,
+    percent,
+    message,
+    processed=0,
+    total=0,
+    valid_count=0,
+    error_count=0,
+):
+    """Store upload progress state in Django's cache when a valid upload_id is given."""
+    if not upload_id or not _UPLOAD_ID_RE.match(upload_id):
+        return
+    cache.set(
+        _build_progress_key(user_id, upload_id),
+        {
+            'phase': phase,
+            'percent': max(0, min(100, int(percent))),
+            'message': message,
+            'processed': processed,
+            'total': total,
+            'valid_count': valid_count,
+            'error_count': error_count,
+        },
+        timeout=300,
+    )
 
 
 def login_view(request):
@@ -58,27 +162,36 @@ def logout_view(request):
     return redirect(settings.LOGOUT_REDIRECT_URL)
 
 
+def _apply_claim_search(queryset, search_query, *, include_user=True):
+    """Filter a claim queryset by a case-insensitive search string."""
+    search_filter = (
+        Q(title__icontains=search_query)
+        | Q(claim_types__icontains=search_query)
+        | Q(description__icontains=search_query)
+        | Q(amount__icontains=search_query)
+    )
+    matching_statuses = [
+        value
+        for value, label in Claim.Status.choices
+        if search_query.lower() in label.lower()
+        or search_query.lower() in value.lower()
+    ]
+    if matching_statuses:
+        search_filter |= Q(status__in=matching_statuses)
+    if include_user:
+        search_filter |= Q(user__username__icontains=search_query)
+    return queryset.filter(search_filter)
+
+
 def _filter_and_paginate_claims(request, queryset, *, include_user=True, per_page=10):
     """Apply search filtering on claim fields and return pagination context."""
     search_query = request.GET.get('q', '').strip()
     if search_query:
-        search_filter = (
-            Q(title__icontains=search_query)
-            | Q(claim_types__icontains=search_query)
-            | Q(description__icontains=search_query)
-            | Q(amount__icontains=search_query)
+        queryset = _apply_claim_search(
+            queryset,
+            search_query,
+            include_user=include_user,
         )
-        matching_statuses = [
-            value
-            for value, label in Claim.Status.choices
-            if search_query.lower() in label.lower()
-            or search_query.lower() in value.lower()
-        ]
-        if matching_statuses:
-            search_filter |= Q(status__in=matching_statuses)
-        if include_user:
-            search_filter |= Q(user__username__icontains=search_query)
-        queryset = queryset.filter(search_filter)
 
     paginator = Paginator(queryset, per_page)
     page_obj = paginator.get_page(request.GET.get('page'))
@@ -96,7 +209,7 @@ def _filter_and_paginate_claims(request, queryset, *, include_user=True, per_pag
 
 @login_required
 def dashboard_view(request):
-    """Render the main authenticated dashboard with the user's claim summary."""
+    """Render the main authenticated dashboard with claim and bulk upload summaries."""
     user_claims = Claim.objects.filter(user=request.user)
     pagination_ctx = _filter_and_paginate_claims(
         request,
@@ -104,6 +217,23 @@ def dashboard_view(request):
         include_user=False,
         per_page=5,
     )
+    bulk_logs = BulkUploadLog.objects.filter(user=request.user)
+    bulk_upload_stats = bulk_logs.aggregate(
+        upload_count=Count('id'),
+        claims_uploads=Count(
+            'id',
+            filter=Q(upload_type=BulkUploadLog.UploadType.CLAIMS),
+        ),
+        decision_uploads=Count(
+            'id',
+            filter=Q(upload_type=BulkUploadLog.UploadType.DECISIONS),
+        ),
+        total_rows=Coalesce(Sum('total_rows'), 0),
+        saved_rows=Coalesce(Sum('saved_count'), 0),
+        skipped_rows=Coalesce(Sum('skipped_count'), 0),
+        error_rows=Coalesce(Sum('error_count'), 0),
+    )
+    last_bulk_upload = bulk_logs.first()
     context = {
         'total_claims': user_claims.count(),
         'pending_claims': user_claims.filter(
@@ -115,6 +245,8 @@ def dashboard_view(request):
         ).count(),
         'approved_claims': user_claims.filter(status=Claim.Status.APPROVED).count(),
         'rejected_claims': user_claims.filter(status=Claim.Status.REJECTED).count(),
+        'bulk_upload_stats': bulk_upload_stats,
+        'last_bulk_upload': last_bulk_upload,
         **pagination_ctx,
     }
     return render(request, 'expenses/dashboard.html', context)
@@ -204,21 +336,32 @@ def _handle_claim_transition(
         messages.error(request, role_error_message)
         return redirect('expenses:dashboard')
 
-    claim = get_object_or_404(Claim, pk=pk)
-    if claim.user == request.user:
-        messages.error(request, 'You cannot review or approve your own claim.')
-        return redirect(redirect_url_name)
+    with transaction.atomic():
+        claim = get_object_or_404(Claim.objects.select_for_update(), pk=pk)
+        if claim.user == request.user:
+            messages.error(request, 'You cannot review or approve your own claim.')
+            return redirect(redirect_url_name)
 
-    transition_method = getattr(claim, transition_attr)
-    if not can_proceed(transition_method):
-        messages.error(request, 'This claim cannot be processed in its current status.')
-        return redirect(redirect_url_name)
+        transition_method = getattr(claim, transition_attr)
+        if not can_proceed(transition_method):
+            messages.error(request, 'This claim cannot be processed in its current status.')
+            return redirect(redirect_url_name)
+        if not has_transition_perm(transition_method, request.user):
+            messages.error(request, 'You do not have permission for this transition.')
+            return redirect(redirect_url_name)
 
-    if pass_user:
-        transition_method(request.user)
-    else:
-        transition_method()
-    claim.save()
+        try:
+            if pass_user:
+                transition_method(request.user)
+            else:
+                transition_method()
+            claim.save()
+        except ConcurrentTransition:
+            messages.error(
+                request,
+                'This claim was updated concurrently by another reviewer. Please try again.',
+            )
+            return redirect(redirect_url_name)
 
     if is_rejection:
         messages.warning(request, success_message)
@@ -581,69 +724,95 @@ def _clean_cell_text(value):
 
 
 @login_required
+def bulk_upload_progress_view(request):
+    """Return live JSON progress for an in-flight bulk upload."""
+    upload_id = request.GET.get('upload_id', '').strip()
+    if not upload_id or not _UPLOAD_ID_RE.match(upload_id):
+        return JsonResponse({'error': 'Invalid upload_id.'}, status=400)
+
+    progress = cache.get(_build_progress_key(request.user.id, upload_id))
+    if not progress:
+        progress = {
+            'phase': 'pending',
+            'percent': 0,
+            'message': 'Preparing upload...',
+            'processed': 0,
+            'total': 0,
+            'valid_count': 0,
+            'error_count': 0,
+        }
+    return JsonResponse(progress)
+
+
+@login_required
 def bulk_create_claims_view(request):
-    """Bulk upload expense claims from an Excel (.xlsx) or CSV (.csv) file."""
+    """Bulk upload expense claims, saving valid rows and reporting invalid rows."""
     if request.method == 'POST':
-        request.session.pop('bulk_upload_errors', None)
-        request.session.pop('bulk_upload_filename', None)
+        _clear_bulk_upload_session(request)
+        is_ajax = _is_ajax_request(request)
+        upload_id = request.POST.get('upload_id', '').strip()
+
+        def _early_error(error_message):
+            _set_upload_progress(
+                request.user.id,
+                upload_id,
+                phase='error',
+                percent=0,
+                message=error_message,
+            )
+            if is_ajax:
+                return JsonResponse(
+                    {'ok': False, 'error': error_message},
+                    status=400,
+                )
+            messages.error(request, error_message)
+            return render(
+                request,
+                'expenses/bulk_create_claims.html',
+                {'claim_types': Claim.ClaimTypes.values},
+            )
 
         uploaded_file = request.FILES.get('file')
         if not uploaded_file:
-            messages.error(request, 'Please select an Excel (.xlsx) or CSV (.csv) file.')
-            return render(
-                request,
-                'expenses/bulk_create_claims.html',
-                {'claim_types': Claim.ClaimTypes.values},
-            )
+            return _early_error('Please select an Excel (.xlsx) or CSV (.csv) file.')
 
         filename = uploaded_file.name.lower()
         if not (filename.endswith('.csv') or filename.endswith('.xlsx')):
-            messages.error(request, 'Only .xlsx and .csv files are allowed.')
-            return render(
-                request,
-                'expenses/bulk_create_claims.html',
-                {'claim_types': Claim.ClaimTypes.values},
-            )
+            return _early_error('Only .xlsx and .csv files are allowed.')
 
+        _set_upload_progress(
+            request.user.id,
+            upload_id,
+            phase='reading',
+            percent=32,
+            message='Reading uploaded spreadsheet...',
+        )
         try:
             columns, records = _read_uploaded_rows(uploaded_file)
         except Exception as exc:
-            messages.error(request, f'Could not read the uploaded file: {exc}')
-            return render(
-                request,
-                'expenses/bulk_create_claims.html',
-                {'claim_types': Claim.ClaimTypes.values},
-            )
+            return _early_error(f'Could not read the uploaded file: {exc}')
 
         required_columns = ['title', 'claim_types', 'amount', 'description']
         missing_columns = [col for col in required_columns if col not in columns]
         if missing_columns:
-            messages.error(
-                request,
-                f"Missing mandatory columns: {', '.join(missing_columns)}",
-            )
-            return render(
-                request,
-                'expenses/bulk_create_claims.html',
-                {'claim_types': Claim.ClaimTypes.values},
+            return _early_error(
+                f"Missing mandatory columns: {', '.join(missing_columns)}"
             )
 
         if not records:
-            messages.error(request, 'The uploaded file contains no claim rows.')
-            return render(
-                request,
-                'expenses/bulk_create_claims.html',
-                {'claim_types': Claim.ClaimTypes.values},
-            )
+            return _early_error('The uploaded file contains no claim rows.')
 
         valid_types = {val.lower(): val for val in Claim.ClaimTypes.values}
         route_superadmin = (
             is_manager(request.user) or is_finance_manager(request.user)
         ) and not is_superadmin(request.user)
 
+        total_rows = len(records)
+        progress_step = max(1, total_rows // 25)
         row_errors = []
         claims_to_create = []
-        for row in records:
+
+        for idx, row in enumerate(records, start=1):
             excel_row = row['_row']
             title = _clean_cell_text(row.get('title'))
             raw_type = _clean_cell_text(row.get('claim_types'))
@@ -666,7 +835,9 @@ def bulk_create_claims_view(request):
             else:
                 try:
                     amount = Decimal(raw_amount)
-                    if amount <= Decimal('0'):
+                    if not amount.is_finite():
+                        errors_for_row.append(f'Invalid amount "{raw_amount}".')
+                    elif amount <= Decimal('0'):
                         errors_for_row.append('Amount must be greater than zero.')
                 except InvalidOperation:
                     errors_for_row.append(f'Invalid amount "{raw_amount}".')
@@ -685,30 +856,172 @@ def bulk_create_claims_view(request):
                         'errors': ' | '.join(errors_for_row),
                     }
                 )
-                continue
+            else:
+                claim = Claim(
+                    title=title,
+                    claim_types=claim_type,
+                    user=request.user,
+                    amount=amount,
+                    description=description,
+                )
+                if route_superadmin:
+                    claim.route_to_superadmin()
+                claims_to_create.append(claim)
 
-            claim = Claim(
-                title=title,
-                claim_types=claim_type,
-                user=request.user,
-                amount=amount,
-                description=description,
+            if idx == 1 or idx % progress_step == 0 or idx == total_rows:
+                _set_upload_progress(
+                    request.user.id,
+                    upload_id,
+                    phase='validating',
+                    percent=35 + int((idx / total_rows) * 50),
+                    message=f'Validating row {idx} of {total_rows}...',
+                    processed=idx,
+                    total=total_rows,
+                    valid_count=len(claims_to_create),
+                    error_count=len(row_errors),
+                )
+
+        if claims_to_create:
+            _set_upload_progress(
+                request.user.id,
+                upload_id,
+                phase='saving',
+                percent=90,
+                message=f'Saving {len(claims_to_create)} valid claim(s)...',
+                processed=total_rows,
+                total=total_rows,
+                valid_count=len(claims_to_create),
+                error_count=len(row_errors),
             )
-            if route_superadmin:
-                claim.route_to_superadmin()
-            claims_to_create.append(claim)
+            with transaction.atomic():
+                Claim.objects.bulk_create(claims_to_create, batch_size=500)
+
+        BulkUploadLog.objects.create(
+            user=request.user,
+            upload_type=BulkUploadLog.UploadType.CLAIMS,
+            filename=uploaded_file.name[:255],
+            total_rows=total_rows,
+            saved_count=len(claims_to_create),
+            skipped_count=0,
+            error_count=len(row_errors),
+            outcome=(
+                BulkUploadLog.Outcome.SUCCESS
+                if not row_errors
+                else (
+                    BulkUploadLog.Outcome.PARTIAL
+                    if claims_to_create
+                    else BulkUploadLog.Outcome.FAILED
+                )
+            ),
+        )
 
         if row_errors:
+            upload_summary = {
+                'mode': 'create',
+                'filename': uploaded_file.name,
+                'uploaded_by': request.user.get_username(),
+                'timestamp': timezone.localtime(timezone.now()).strftime('%Y-%m-%d %H:%M:%S'),
+                'total_rows': total_rows,
+                'created_count': len(claims_to_create),
+                'error_count': len(row_errors),
+                'outcome': (
+                    'Partially Imported' if claims_to_create else 'No Claims Imported'
+                ),
+            }
             request.session['bulk_upload_errors'] = row_errors
             request.session['bulk_upload_filename'] = uploaded_file.name
-            return redirect('expenses:bulk_upload_errors')
+            request.session['bulk_upload_back_url'] = reverse('expenses:bulk_create_claims')
+            request.session['bulk_upload_back_label'] = 'Upload Corrected File'
+            request.session['bulk_upload_summary'] = upload_summary
 
-        Claim.objects.bulk_create(claims_to_create, batch_size=500)
-        messages.success(
-            request,
-            f'{len(claims_to_create)} claims uploaded successfully.',
+            if claims_to_create:
+                done_message = (
+                    f'{len(claims_to_create)} valid claim(s) saved. '
+                    f'{len(row_errors)} row(s) had errors and were not imported.'
+                )
+                status_tone = 'warning'
+                modal_title = 'Bulk Claim Upload Partially Imported'
+                if not is_ajax:
+                    messages.warning(request, done_message)
+            else:
+                done_message = (
+                    f'No claims were imported. {len(row_errors)} row(s) had validation errors.'
+                )
+                status_tone = 'danger'
+                modal_title = 'Bulk Claim Upload Failed'
+                if not is_ajax:
+                    messages.error(request, done_message)
+
+            _set_upload_progress(
+                request.user.id,
+                upload_id,
+                phase='done',
+                percent=100,
+                message=done_message,
+                processed=total_rows,
+                total=total_rows,
+                valid_count=len(claims_to_create),
+                error_count=len(row_errors),
+            )
+            target_url = reverse('expenses:bulk_upload_errors')
+            if is_ajax:
+                return _bulk_ajax_response(
+                    mode='create',
+                    redirect_url=target_url,
+                    primary_url=(
+                        reverse('expenses:my_claims') if claims_to_create else None
+                    ),
+                    primary_label=(
+                        f'View Saved Claims ({len(claims_to_create)})'
+                        if claims_to_create
+                        else None
+                    ),
+                    error_url=target_url,
+                    error_label=f'View Error Rows ({len(row_errors)})',
+                    status_tone=status_tone,
+                    title=modal_title,
+                    summary_text=done_message,
+                    stats={
+                        'filename': uploaded_file.name,
+                        'total_rows': total_rows,
+                        'success_count': len(claims_to_create),
+                        'error_count': len(row_errors),
+                    },
+                )
+            return redirect(target_url)
+
+        done_message = f'{len(claims_to_create)} claims uploaded successfully.'
+        if not is_ajax:
+            messages.success(request, done_message)
+        _set_upload_progress(
+            request.user.id,
+            upload_id,
+            phase='done',
+            percent=100,
+            message=done_message,
+            processed=total_rows,
+            total=total_rows,
+            valid_count=len(claims_to_create),
+            error_count=0,
         )
-        return redirect('expenses:my_claims')
+        target_url = reverse('expenses:my_claims')
+        if is_ajax:
+            return _bulk_ajax_response(
+                mode='create',
+                redirect_url=target_url,
+                primary_url=target_url,
+                primary_label='View My Claims',
+                status_tone='success',
+                title='Bulk Claim Upload Complete',
+                summary_text=done_message,
+                stats={
+                    'filename': uploaded_file.name,
+                    'total_rows': total_rows,
+                    'success_count': len(claims_to_create),
+                    'error_count': 0,
+                },
+            )
+        return redirect(target_url)
 
     return render(
         request,
@@ -756,5 +1069,740 @@ def bulk_upload_errors_view(request):
             'elided_page_range': elided_page_range,
             'search_query': search_query,
             'filename': request.session.get('bulk_upload_filename', ''),
+            'upload_summary': request.session.get('bulk_upload_summary'),
+            'back_url': request.session.get(
+                'bulk_upload_back_url',
+                reverse('expenses:bulk_create_claims'),
+            ),
+            'back_label': request.session.get(
+                'bulk_upload_back_label',
+                'Upload Corrected File',
+            ),
         },
+    )
+
+
+def _export_pending_claims_excel(
+    request,
+    *,
+    role_check,
+    role_error_message,
+    status,
+    action_choices,
+    filename,
+    sheet_title,
+    include_manager_approval=False,
+):
+    """Export actionable pending claims as an Excel file with an actions dropdown."""
+    if not role_check(request.user):
+        messages.error(request, role_error_message)
+        return redirect('expenses:dashboard')
+
+    claims = (
+        Claim.objects.select_related('user', 'manager_approval')
+        .filter(status=status)
+        .exclude(user=request.user)
+    )
+    search_query = request.GET.get('q', '').strip()
+    if search_query:
+        claims = _apply_claim_search(claims, search_query, include_user=True)
+
+    workbook = openpyxl.Workbook()
+    sheet = workbook.active
+    sheet.title = sheet_title
+
+    headers = [
+        'claim_id',
+        'title',
+        'claim_types',
+        'submitted_by',
+        'amount',
+        'description',
+    ]
+    if include_manager_approval:
+        headers.append('manager_approval')
+    headers.extend(['current_status', 'submitted_at', 'actions'])
+
+    info_fill = PatternFill(
+        start_color='212529',
+        end_color='212529',
+        fill_type='solid',
+    )
+    action_fill = PatternFill(
+        start_color='0D6EFD',
+        end_color='0D6EFD',
+        fill_type='solid',
+    )
+    header_font = Font(color='FFFFFF', bold=True)
+
+    for col_idx, header in enumerate(headers, start=1):
+        cell = sheet.cell(row=1, column=col_idx, value=header)
+        cell.fill = action_fill if header == 'actions' else info_fill
+        cell.font = header_font
+
+    for claim in claims:
+        row = [
+            claim.pk,
+            claim.title,
+            claim.get_claim_types_display(),
+            claim.user.get_username(),
+            float(claim.amount),
+            claim.description,
+        ]
+        if include_manager_approval:
+            row.append(
+                claim.manager_approval.get_username()
+                if claim.manager_approval
+                else '-'
+            )
+        row.extend(
+            [
+                claim.get_status_display(),
+                timezone.localtime(claim.created_at).strftime('%Y-%m-%d %H:%M'),
+                '',
+            ]
+        )
+        sheet.append(row)
+
+    action_col_idx = len(headers)
+    action_col_letter = get_column_letter(action_col_idx)
+    max_row = max(sheet.max_row, 2)
+
+    dv = DataValidation(
+        type='list',
+        formula1=f'"{",".join(action_choices)}"',
+        allow_blank=True,
+    )
+    dv.promptTitle = 'Decision Action'
+    dv.prompt = f'Select one of: {", ".join(action_choices)}'
+    dv.showInputMessage = True
+    dv.showErrorMessage = True
+    sheet.add_data_validation(dv)
+    dv.add(f'{action_col_letter}2:{action_col_letter}{max_row}')
+
+    column_widths = {
+        'claim_id': 12,
+        'title': 26,
+        'claim_types': 18,
+        'submitted_by': 18,
+        'amount': 14,
+        'description': 38,
+        'manager_approval': 20,
+        'current_status': 22,
+        'submitted_at': 20,
+        'actions': 22,
+    }
+    for col_idx, header in enumerate(headers, start=1):
+        sheet.column_dimensions[get_column_letter(col_idx)].width = column_widths[header]
+
+    response = HttpResponse(
+        content_type='application/vnd.openxmlformats-officedocument.spreadsheetml.sheet'
+    )
+    response['Content-Disposition'] = f'attachment; filename="{filename}"'
+    workbook.save(response)
+    return response
+
+
+@login_required
+def export_manager_pending_view(request):
+    """Export manager_pending claims with Finance Pending / Rejected action choices."""
+    return _export_pending_claims_excel(
+        request,
+        role_check=is_manager,
+        role_error_message='Only managers can export Manager Pending claims.',
+        status=Claim.Status.MANAGER_PENDING,
+        action_choices=['Finance Pending', 'Rejected'],
+        filename='manager_pending_claims.xlsx',
+        sheet_title='Manager Pending',
+    )
+
+
+@login_required
+def export_finance_pending_view(request):
+    """Export finance_pending claims with Approved / Rejected action choices."""
+    return _export_pending_claims_excel(
+        request,
+        role_check=is_finance_manager,
+        role_error_message='Only finance managers can export Finance Pending claims.',
+        status=Claim.Status.FINANCE_PENDING,
+        action_choices=['Approved', 'Rejected'],
+        filename='finance_pending_claims.xlsx',
+        sheet_title='Finance Pending',
+        include_manager_approval=True,
+    )
+
+
+@login_required
+def export_superadmin_pending_view(request):
+    """Export superadmin_pending claims with Approved / Rejected action choices."""
+    return _export_pending_claims_excel(
+        request,
+        role_check=is_superadmin,
+        role_error_message='Only Superadmin can export Superadmin Inspection claims.',
+        status=Claim.Status.SUPERADMIN_PENDING,
+        action_choices=['Approved', 'Rejected'],
+        filename='superadmin_pending_claims.xlsx',
+        sheet_title='Superadmin Inspection',
+    )
+
+
+def _is_idempotent_decision(claim, decision, user, stage):
+    """Return True if the exact decision was already applied at this stage."""
+    if stage == 'manager':
+        if decision == 'approve':
+            return (
+                claim.status == Claim.Status.FINANCE_PENDING
+                and claim.manager_approval_id == user.id
+            )
+        return (
+            claim.status == Claim.Status.REJECTED
+            and claim.manager_approval_id is None
+            and _is_manager_stage_submitter(claim.user)
+        )
+
+    if stage == 'finance':
+        if decision == 'approve':
+            return (
+                claim.status == Claim.Status.APPROVED
+                and claim.finance_approval_id == user.id
+            )
+        return (
+            claim.status == Claim.Status.REJECTED
+            and claim.manager_approval_id is not None
+        )
+
+    if stage == 'superadmin':
+        if decision == 'approve':
+            return (
+                claim.status == Claim.Status.APPROVED
+                and claim.superadmin_approval_id == user.id
+            )
+        return (
+            claim.status == Claim.Status.REJECTED
+            and claim.manager_approval_id is None
+            and not _is_manager_stage_submitter(claim.user)
+        )
+
+    return False
+
+
+def _handle_bulk_decisions_upload(
+    request,
+    *,
+    stage,
+    role_check,
+    role_error_message,
+    redirect_url_name,
+    back_label,
+    expected_status,
+    approve_values,
+    reject_values,
+    approve_transition,
+    reject_transition,
+    approval_field,
+):
+    """Process bulk decision uploads safely with row locking, idempotency, and bulk_update."""
+    is_ajax = _is_ajax_request(request)
+    upload_id = request.POST.get('upload_id', '').strip()
+
+    def _early_error(error_message, target_name=redirect_url_name, status=400):
+        _set_upload_progress(
+            request.user.id,
+            upload_id,
+            phase='error',
+            percent=0,
+            message=error_message,
+        )
+        if is_ajax:
+            return JsonResponse({'ok': False, 'error': error_message}, status=status)
+        messages.error(request, error_message)
+        return redirect(target_name)
+
+    if not role_check(request.user):
+        return _early_error(role_error_message, target_name='expenses:dashboard', status=403)
+
+    _clear_bulk_upload_session(request)
+
+    uploaded_file = request.FILES.get('file')
+    if not uploaded_file:
+        return _early_error('Please select an Excel (.xlsx) or CSV (.csv) file.')
+
+    filename = uploaded_file.name.lower()
+    if not (filename.endswith('.csv') or filename.endswith('.xlsx')):
+        return _early_error('Only .xlsx and .csv files are allowed.')
+
+    _set_upload_progress(
+        request.user.id,
+        upload_id,
+        phase='reading',
+        percent=32,
+        message='Reading decision spreadsheet...',
+    )
+    try:
+        columns, records = _read_uploaded_rows(uploaded_file)
+    except Exception as exc:
+        return _early_error(f'Could not read the uploaded file: {exc}')
+
+    if 'actions' not in columns and 'action' in columns:
+        for row in records:
+            row['actions'] = row.get('action')
+        columns.append('actions')
+
+    required_columns = ['claim_id', 'actions']
+    missing_columns = [col for col in required_columns if col not in columns]
+    if missing_columns:
+        return _early_error(f"Missing required columns: {', '.join(missing_columns)}")
+
+    row_errors = []
+    parsed_rows = []
+    seen_claim_ids = set()
+    total_records = len(records)
+    parse_step = max(1, total_records // 20) if total_records else 1
+
+    for idx, row in enumerate(records, start=1):
+        excel_row = row['_row']
+        raw_action = _clean_cell_text(row.get('actions'))
+        if not raw_action:
+            continue
+
+        raw_id = _clean_cell_text(row.get('claim_id'))
+        title = _clean_cell_text(row.get('title')) or '-'
+        raw_amount = _clean_cell_text(row.get('amount')) or '-'
+
+        row_issues = []
+        claim_id = None
+        if not raw_id:
+            row_issues.append('claim_id is required.')
+        else:
+            try:
+                decimal_id = Decimal(raw_id)
+                if (
+                    decimal_id != decimal_id.to_integral_value()
+                    or decimal_id <= 0
+                ):
+                    row_issues.append(f'claim_id "{raw_id}" must be a positive integer.')
+                else:
+                    claim_id = int(decimal_id)
+                    if claim_id in seen_claim_ids:
+                        row_issues.append(
+                            f'Duplicate claim_id {claim_id} in uploaded file.'
+                        )
+                    else:
+                        seen_claim_ids.add(claim_id)
+            except (InvalidOperation, ValueError):
+                row_issues.append(f'Invalid claim_id "{raw_id}".')
+
+        action_key = raw_action.lower()
+        decision = None
+        if action_key in approve_values:
+            decision = 'approve'
+        elif action_key in reject_values:
+            decision = 'reject'
+        else:
+            allowed_display = ', '.join(sorted(approve_values | reject_values))
+            row_issues.append(
+                f'Invalid action "{raw_action}". Allowed: {allowed_display}.'
+            )
+
+        if row_issues:
+            row_errors.append(
+                {
+                    'row': excel_row,
+                    'title': f'#{raw_id or "?"} - {title}',
+                    'claim_types': raw_action,
+                    'amount': raw_amount,
+                    'description': _clean_cell_text(row.get('current_status')) or '-',
+                    'errors': ' | '.join(row_issues),
+                }
+            )
+            continue
+
+        parsed_rows.append(
+            {
+                'row': excel_row,
+                'claim_id': claim_id,
+                'decision': decision,
+                'raw_action': raw_action,
+            }
+        )
+
+        if idx == 1 or idx % parse_step == 0 or idx == total_records:
+            _set_upload_progress(
+                request.user.id,
+                upload_id,
+                phase='parsing',
+                percent=35 + int((idx / max(total_records, 1)) * 20),
+                message=f'Parsing row {idx} of {total_records}...',
+                processed=idx,
+                total=total_records,
+                valid_count=len(parsed_rows),
+                error_count=len(row_errors),
+            )
+
+    if not parsed_rows and not row_errors:
+        no_action_msg = 'No decisions were selected in the actions column.'
+        if not is_ajax:
+            messages.info(request, no_action_msg)
+        _set_upload_progress(
+            request.user.id,
+            upload_id,
+            phase='done',
+            percent=100,
+            message=no_action_msg,
+        )
+        target_url = reverse(redirect_url_name)
+        if is_ajax:
+            return _bulk_ajax_response(
+                mode='decisions',
+                stage=stage.title(),
+                redirect_url=target_url,
+                primary_url=target_url,
+                primary_label='Refresh Pending List',
+                status_tone='info',
+                title='No Decisions Selected',
+                summary_text=no_action_msg,
+                stats={
+                    'filename': uploaded_file.name,
+                    'total_rows': 0,
+                    'success_count': 0,
+                    'approved_count': 0,
+                    'rejected_count': 0,
+                    'skipped_count': 0,
+                    'error_count': 0,
+                },
+            )
+        return redirect(target_url)
+
+    claims_to_update = []
+    approved_count = 0
+    rejected_count = 0
+    skipped_idempotent = 0
+    total_action_rows = len(parsed_rows) + len(row_errors)
+    fsm_total = max(len(parsed_rows), 1)
+    fsm_step = max(1, fsm_total // 20)
+
+    try:
+        with transaction.atomic():
+            claim_ids = sorted({item['claim_id'] for item in parsed_rows})
+            locked_claims = {
+                claim.pk: claim
+                for claim in Claim.objects.select_for_update()
+                .select_related('user')
+                .prefetch_related('user__groups')
+                .filter(pk__in=claim_ids)
+            }
+
+            for idx, item in enumerate(parsed_rows, start=1):
+                claim = locked_claims.get(item['claim_id'])
+                if not claim:
+                    row_errors.append(
+                        {
+                            'row': item['row'],
+                            'title': f"#{item['claim_id']}",
+                            'claim_types': item['raw_action'],
+                            'amount': '-',
+                            'description': '-',
+                            'errors': f"Claim #{item['claim_id']} does not exist.",
+                        }
+                    )
+                    continue
+
+                if _is_idempotent_decision(claim, item['decision'], request.user, stage):
+                    skipped_idempotent += 1
+                    continue
+
+                transition_attr = (
+                    approve_transition
+                    if item['decision'] == 'approve'
+                    else reject_transition
+                )
+                transition_method = getattr(claim, transition_attr)
+
+                if not can_proceed(transition_method):
+                    row_errors.append(
+                        {
+                            'row': item['row'],
+                            'title': f'#{claim.pk} - {claim.title}',
+                            'claim_types': item['raw_action'],
+                            'amount': str(claim.amount),
+                            'description': claim.get_status_display(),
+                            'errors': (
+                                f'State conflict: claim is currently "{claim.get_status_display()}", '
+                                f'expected "{expected_status.label}".'
+                            ),
+                        }
+                    )
+                    continue
+
+                if not has_transition_perm(transition_method, request.user):
+                    row_errors.append(
+                        {
+                            'row': item['row'],
+                            'title': f'#{claim.pk} - {claim.title}',
+                            'claim_types': item['raw_action'],
+                            'amount': str(claim.amount),
+                            'description': claim.get_status_display(),
+                            'errors': 'Permission denied for this FSM transition.',
+                        }
+                    )
+                    continue
+
+                if item['decision'] == 'approve':
+                    transition_method(request.user)
+                    approved_count += 1
+                else:
+                    transition_method()
+                    rejected_count += 1
+                claims_to_update.append(claim)
+
+                if idx == 1 or idx % fsm_step == 0 or idx == len(parsed_rows):
+                    _set_upload_progress(
+                        request.user.id,
+                        upload_id,
+                        phase='validating',
+                        percent=55 + int((idx / fsm_total) * 30),
+                        message=f'Checking FSM transitions ({idx} of {len(parsed_rows)})...',
+                        processed=idx,
+                        total=len(parsed_rows),
+                        valid_count=len(claims_to_update),
+                        error_count=len(row_errors),
+                    )
+
+            if row_errors:
+                _set_upload_progress(
+                    request.user.id,
+                    upload_id,
+                    phase='saving',
+                    percent=90,
+                    message='Conflicts found; rolling back transaction...',
+                    processed=len(parsed_rows),
+                    total=len(parsed_rows),
+                    valid_count=0,
+                    error_count=len(row_errors),
+                )
+                raise _BulkDecisionRollback()
+
+            if claims_to_update:
+                _set_upload_progress(
+                    request.user.id,
+                    upload_id,
+                    phase='saving',
+                    percent=90,
+                    message=f'Applying {len(claims_to_update)} decision(s)...',
+                    processed=len(parsed_rows),
+                    total=len(parsed_rows),
+                    valid_count=len(claims_to_update),
+                    error_count=0,
+                )
+                Claim.objects.bulk_update(
+                    claims_to_update,
+                    ['status', approval_field],
+                    batch_size=500,
+                )
+    except _BulkDecisionRollback:
+        pass
+
+    upload_summary = {
+        'filename': uploaded_file.name,
+        'stage': stage.title(),
+        'reviewed_by': request.user.get_username(),
+        'timestamp': timezone.localtime(timezone.now()).strftime('%Y-%m-%d %H:%M:%S'),
+        'total_action_rows': total_action_rows,
+        'updated_count': 0 if row_errors else len(claims_to_update),
+        'approved_count': 0 if row_errors else approved_count,
+        'rejected_count': 0 if row_errors else rejected_count,
+        'skipped_count': skipped_idempotent,
+        'error_count': len(row_errors),
+        'outcome': 'Rolled Back' if row_errors else 'Committed',
+    }
+    request.session['bulk_upload_summary'] = upload_summary
+
+    BulkUploadLog.objects.create(
+        user=request.user,
+        upload_type=BulkUploadLog.UploadType.DECISIONS,
+        stage=stage,
+        filename=uploaded_file.name[:255],
+        total_rows=total_action_rows,
+        saved_count=upload_summary['updated_count'],
+        skipped_count=skipped_idempotent,
+        error_count=len(row_errors),
+        outcome=(
+            BulkUploadLog.Outcome.ROLLED_BACK
+            if row_errors
+            else BulkUploadLog.Outcome.SUCCESS
+        ),
+    )
+
+    if row_errors:
+        logger.warning(
+            'Bulk decision upload ROLLED BACK | stage=%s user=%s file=%s '
+            'rows=%s skipped=%s errors=%s details=%s',
+            upload_summary['stage'],
+            upload_summary['reviewed_by'],
+            upload_summary['filename'],
+            upload_summary['total_action_rows'],
+            upload_summary['skipped_count'],
+            upload_summary['error_count'],
+            [f"Row {err['row']}: {err['errors']}" for err in row_errors],
+        )
+        request.session['bulk_upload_errors'] = row_errors
+        request.session['bulk_upload_filename'] = uploaded_file.name
+        request.session['bulk_upload_back_url'] = reverse(redirect_url_name)
+        request.session['bulk_upload_back_label'] = back_label
+        done_message = (
+            f'Rolled back: {len(row_errors)} row(s) had errors. '
+            'No decisions were applied.'
+        )
+        _set_upload_progress(
+            request.user.id,
+            upload_id,
+            phase='done',
+            percent=100,
+            message=done_message,
+            processed=total_action_rows,
+            total=total_action_rows,
+            valid_count=0,
+            error_count=len(row_errors),
+        )
+        target_url = reverse('expenses:bulk_upload_errors')
+        if is_ajax:
+            return _bulk_ajax_response(
+                mode='decisions',
+                stage=stage.title(),
+                redirect_url=target_url,
+                primary_url=None,
+                primary_label=None,
+                error_url=target_url,
+                error_label=f'View Error Rows ({len(row_errors)})',
+                status_tone='danger',
+                title=f'{stage.title()} Bulk Decisions Rolled Back',
+                summary_text=done_message,
+                stats={
+                    'filename': uploaded_file.name,
+                    'total_rows': total_action_rows,
+                    'success_count': 0,
+                    'approved_count': 0,
+                    'rejected_count': 0,
+                    'skipped_count': skipped_idempotent,
+                    'error_count': len(row_errors),
+                },
+            )
+        return redirect(target_url)
+
+    logger.info(
+        'Bulk decision upload COMMITTED | stage=%s user=%s file=%s '
+        'updated=%s approved=%s rejected=%s skipped=%s',
+        upload_summary['stage'],
+        upload_summary['reviewed_by'],
+        upload_summary['filename'],
+        upload_summary['updated_count'],
+        upload_summary['approved_count'],
+        upload_summary['rejected_count'],
+        upload_summary['skipped_count'],
+    )
+
+    if claims_to_update:
+        summary_parts = [
+            f'{len(claims_to_update)} decision(s) applied '
+            f'({approved_count} approved, {rejected_count} rejected).'
+        ]
+    else:
+        summary_parts = ['0 new decisions applied.']
+    if skipped_idempotent:
+        summary_parts.append(f'{skipped_idempotent} already processed (skipped).')
+    done_message = ' '.join(summary_parts)
+    if not is_ajax:
+        messages.success(request, done_message)
+    _set_upload_progress(
+        request.user.id,
+        upload_id,
+        phase='done',
+        percent=100,
+        message=done_message,
+        processed=total_action_rows,
+        total=total_action_rows,
+        valid_count=len(claims_to_update),
+        error_count=0,
+    )
+    target_url = reverse(redirect_url_name)
+    if is_ajax:
+        return _bulk_ajax_response(
+            mode='decisions',
+            stage=stage.title(),
+            redirect_url=target_url,
+            primary_url=target_url,
+            primary_label='Refresh Pending List',
+            status_tone='success',
+            title=f'{stage.title()} Bulk Decisions Complete',
+            summary_text=done_message,
+            stats={
+                'filename': uploaded_file.name,
+                'total_rows': total_action_rows,
+                'success_count': len(claims_to_update),
+                'approved_count': approved_count,
+                'rejected_count': rejected_count,
+                'skipped_count': skipped_idempotent,
+                'error_count': 0,
+            },
+        )
+    return redirect(target_url)
+
+
+@login_required
+@require_POST
+def manager_bulk_decisions_view(request):
+    """Apply Manager decisions uploaded from Excel/CSV using bulk_update."""
+    return _handle_bulk_decisions_upload(
+        request,
+        stage='manager',
+        role_check=is_manager,
+        role_error_message='Only managers can upload Manager Pending decisions.',
+        redirect_url_name='expenses:manager_pending_list',
+        back_label='Back to Manager Pending',
+        expected_status=Claim.Status.MANAGER_PENDING,
+        approve_values={'finance pending', 'finance_pending', 'approve'},
+        reject_values={'rejected', 'reject'},
+        approve_transition='manager_approve',
+        reject_transition='manager_reject',
+        approval_field='manager_approval',
+    )
+
+
+@login_required
+@require_POST
+def finance_bulk_decisions_view(request):
+    """Apply Finance Manager decisions uploaded from Excel/CSV using bulk_update."""
+    return _handle_bulk_decisions_upload(
+        request,
+        stage='finance',
+        role_check=is_finance_manager,
+        role_error_message='Only finance managers can upload Finance Pending decisions.',
+        redirect_url_name='expenses:finance_pending_list',
+        back_label='Back to Finance Pending',
+        expected_status=Claim.Status.FINANCE_PENDING,
+        approve_values={'approved', 'approve'},
+        reject_values={'rejected', 'reject'},
+        approve_transition='finance_approve',
+        reject_transition='finance_reject',
+        approval_field='finance_approval',
+    )
+
+
+@login_required
+@require_POST
+def superadmin_bulk_decisions_view(request):
+    """Apply Superadmin inspection decisions uploaded from Excel/CSV using bulk_update."""
+    return _handle_bulk_decisions_upload(
+        request,
+        stage='superadmin',
+        role_check=is_superadmin,
+        role_error_message='Only Superadmin can upload Superadmin Inspection decisions.',
+        redirect_url_name='expenses:superadmin_pending_list',
+        back_label='Back to Superadmin Inspection',
+        expected_status=Claim.Status.SUPERADMIN_PENDING,
+        approve_values={'approved', 'approve'},
+        reject_values={'rejected', 'reject'},
+        approve_transition='superadmin_approve',
+        reject_transition='superadmin_reject',
+        approval_field='superadmin_approval',
     )

@@ -1,0 +1,36 @@
+<div class="bg-light border-bottom px-3 px-md-4 py-3">
+  <form
+    method="post"
+    action="{{ upload_url }}"
+    enctype="multipart/form-data"
+    class="row g-2 align-items-center"
+    data-bulk-upload="true"
+    data-progress-url="{% url 'expenses:bulk_upload_progress' %}"
+  >
+    {% csrf_token %}
+    <div class="col-12 col-md-auto">
+      <label for="id_decisions_file" class="form-label mb-0 small fw-semibold">
+        Upload Decisions (.xlsx / .csv):
+      </label>
+    </div>
+    <div class="col-12 col-sm-7 col-md-5 col-lg-4">
+      <input
+        type="file"
+        name="file"
+        id="id_decisions_file"
+        class="form-control form-control-sm"
+        accept=".xlsx,.csv"
+        required
+      >
+    </div>
+    <div class="col-12 col-sm-auto">
+      <button type="submit" class="btn btn-primary btn-sm">Upload Decisions</button>
+    </div>
+    <div class="col-12 col-lg small text-muted">
+      Export Excel first, select decisions in the <code>actions</code> column, then upload here.
+    </div>
+    <div class="col-12">
+      {% include 'expenses/includes/bulk_upload_progress_bar.html' %}
+    </div>
+  </form>
+</div>

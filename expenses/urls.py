@@ -11,6 +11,11 @@ urlpatterns = [
     path('claim-submit/', views.claim_submit_view, name='claim_submit'),
     path('bulk-create/', views.bulk_create_claims_view, name='bulk_create_claims'),
     path(
+        'bulk-upload/progress/',
+        views.bulk_upload_progress_view,
+        name='bulk_upload_progress',
+    ),
+    path(
         'bulk-create/errors/',
         views.bulk_upload_errors_view,
         name='bulk_upload_errors',
@@ -29,6 +34,16 @@ urlpatterns = [
         name='manager_pending_list',
     ),
     path(
+        'manager-pending/export/',
+        views.export_manager_pending_view,
+        name='export_manager_pending',
+    ),
+    path(
+        'manager-pending/upload-decisions/',
+        views.manager_bulk_decisions_view,
+        name='manager_bulk_decisions',
+    ),
+    path(
         'manager-pending/<int:pk>/approve/',
         views.manager_approve_claim_view,
         name='manager_approve_claim',
@@ -44,6 +59,16 @@ urlpatterns = [
         name='finance_pending_list',
     ),
     path(
+        'finance-pending/export/',
+        views.export_finance_pending_view,
+        name='export_finance_pending',
+    ),
+    path(
+        'finance-pending/upload-decisions/',
+        views.finance_bulk_decisions_view,
+        name='finance_bulk_decisions',
+    ),
+    path(
         'finance-pending/<int:pk>/approve/',
         views.finance_approve_claim_view,
         name='finance_approve_claim',
@@ -57,6 +82,16 @@ urlpatterns = [
         'superadmin-inspection/',
         views.superadmin_pending_list_view,
         name='superadmin_pending_list',
+    ),
+    path(
+        'superadmin-inspection/export/',
+        views.export_superadmin_pending_view,
+        name='export_superadmin_pending',
+    ),
+    path(
+        'superadmin-inspection/upload-decisions/',
+        views.superadmin_bulk_decisions_view,
+        name='superadmin_bulk_decisions',
     ),
     path(
         'superadmin-inspection/<int:pk>/approve/',

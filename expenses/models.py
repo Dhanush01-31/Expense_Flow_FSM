@@ -3,10 +3,12 @@ from decimal import Decimal
 from django.conf import settings
 from django.core.validators import MinValueValidator
 from django.db import models
-from django_fsm import FSMField, FSMModelMixin, transition
+from django_fsm import ConcurrentTransitionMixin, FSMField, transition
+
+from .roles import is_finance_manager, is_manager, is_superadmin
 
 
-class Claim(FSMModelMixin, models.Model):
+class Claim(ConcurrentTransitionMixin, models.Model):
     """Expense claim tracked with a finite-state machine status workflow."""
 
     class Status(models.TextChoices):
@@ -78,6 +80,18 @@ class Claim(FSMModelMixin, models.Model):
         """Return True once a manager has approved the claim."""
         return self.manager_approval is not None
 
+    def can_manager_review(self, user):
+        """Return True if the user is a Manager and not the claim owner."""
+        return self.user_id != getattr(user, 'id', None) and is_manager(user)
+
+    def can_finance_review(self, user):
+        """Return True if the user is a Finance Manager and not the claim owner."""
+        return self.user_id != getattr(user, 'id', None) and is_finance_manager(user)
+
+    def can_superadmin_review(self, user):
+        """Return True if the user is a Superadmin and not the claim owner."""
+        return self.user_id != getattr(user, 'id', None) and is_superadmin(user)
+
     @transition(
         field=status,
         source=Status.MANAGER_PENDING,
@@ -91,6 +105,7 @@ class Claim(FSMModelMixin, models.Model):
         field=status,
         source=Status.MANAGER_PENDING,
         target=Status.FINANCE_PENDING,
+        permission=can_manager_review,
     )
     def manager_approve(self, approver):
         """Record manager approval and move the claim to finance pending."""
@@ -100,6 +115,7 @@ class Claim(FSMModelMixin, models.Model):
         field=status,
         source=Status.MANAGER_PENDING,
         target=Status.REJECTED,
+        permission=can_manager_review,
     )
     def manager_reject(self):
         """Reject a claim from the manager pending stage."""
@@ -110,6 +126,7 @@ class Claim(FSMModelMixin, models.Model):
         source=Status.FINANCE_PENDING,
         target=Status.APPROVED,
         conditions=[has_manager_approval],
+        permission=can_finance_review,
     )
     def finance_approve(self, approver):
         """Record finance approval and transition the claim to Approved."""
@@ -119,6 +136,7 @@ class Claim(FSMModelMixin, models.Model):
         field=status,
         source=Status.FINANCE_PENDING,
         target=Status.REJECTED,
+        permission=can_finance_review,
     )
     def finance_reject(self):
         """Reject a claim from the finance pending stage."""
@@ -128,6 +146,7 @@ class Claim(FSMModelMixin, models.Model):
         field=status,
         source=Status.SUPERADMIN_PENDING,
         target=Status.APPROVED,
+        permission=can_superadmin_review,
     )
     def superadmin_approve(self, approver):
         """Record superadmin approval for manager or finance manager claims."""
@@ -137,7 +156,49 @@ class Claim(FSMModelMixin, models.Model):
         field=status,
         source=Status.SUPERADMIN_PENDING,
         target=Status.REJECTED,
+        permission=can_superadmin_review,
     )
     def superadmin_reject(self):
         """Reject a claim from superadmin inspection."""
         pass
+
+
+class BulkUploadLog(models.Model):
+    """Persistent audit record for cumulative bulk claim and decision uploads."""
+
+    class UploadType(models.TextChoices):
+        CLAIMS = 'claims', 'Bulk Claims'
+        DECISIONS = 'decisions', 'Bulk Decisions'
+
+    class Outcome(models.TextChoices):
+        SUCCESS = 'success', 'Success'
+        PARTIAL = 'partial', 'Partially Imported'
+        ROLLED_BACK = 'rolled_back', 'Rolled Back'
+        FAILED = 'failed', 'Failed'
+
+    user = models.ForeignKey(
+        settings.AUTH_USER_MODEL,
+        on_delete=models.CASCADE,
+        related_name='bulk_upload_logs',
+    )
+    upload_type = models.CharField(
+        max_length=20,
+        choices=UploadType.choices,
+    )
+    stage = models.CharField(max_length=30, blank=True)
+    filename = models.CharField(max_length=255)
+    total_rows = models.PositiveIntegerField(default=0)
+    saved_count = models.PositiveIntegerField(default=0)
+    skipped_count = models.PositiveIntegerField(default=0)
+    error_count = models.PositiveIntegerField(default=0)
+    outcome = models.CharField(
+        max_length=20,
+        choices=Outcome.choices,
+    )
+    created_at = models.DateTimeField(auto_now_add=True)
+
+    class Meta:
+        ordering = ['-created_at']
+
+    def __str__(self):
+        return f'{self.filename} ({self.get_outcome_display()})'
