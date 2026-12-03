@@ -1,0 +1,16 @@
+<form method="get" class="d-flex align-items-center gap-2" role="search">
+  <div class="input-group input-group-sm">
+    <input
+      type="search"
+      name="q"
+      value="{{ search_query }}"
+      class="form-control"
+      placeholder="{{ placeholder|default:'Search claims...' }}"
+      aria-label="Search claims"
+    >
+    <button class="btn btn-outline-primary" type="submit">Search</button>
+    {% if search_query %}
+      <a href="{{ request.path }}" class="btn btn-outline-secondary">Clear</a>
+    {% endif %}
+  </div>
+</form>

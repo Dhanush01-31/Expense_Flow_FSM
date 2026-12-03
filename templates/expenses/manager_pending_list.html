@@ -1,0 +1,77 @@
+{% extends 'base.html' %}
+
+{% block title %}Manager Pending | Expense FSM{% endblock %}
+{% block page_title %}Manager Pending Claims{% endblock %}
+
+{% block content %}
+<div class="card border-0 shadow-lg">
+  <div class="card-header bg-white py-3 d-flex flex-wrap justify-content-between align-items-center gap-2">
+    <div>
+      <h1 class="h5 fw-bold mb-1">Manager Pending Claims</h1>
+      <p class="text-muted small mb-0">Review claims awaiting manager approval before forwarding to finance.</p>
+    </div>
+    <div class="d-flex flex-wrap align-items-center gap-2">
+      {% include 'expenses/includes/table_search.html' with placeholder='Search pending claims...' %}
+      <span class="badge bg-warning text-dark">{{ page_obj.paginator.count }} Pending</span>
+    </div>
+  </div>
+  <div class="card-body p-0">
+    <div class="table-responsive">
+      <table class="table table-hover align-middle mb-0">
+        <thead class="table-light">
+          <tr>
+            <th>Title</th>
+            <th>Claim Type</th>
+            <th>Submitted By</th>
+            <th>Amount</th>
+            <th>Description</th>
+            <th>Status</th>
+            <th>Submitted At</th>
+            <th class="text-end">Actions</th>
+          </tr>
+        </thead>
+        <tbody>
+          {% for claim in page_obj %}
+          <tr>
+            <td class="fw-medium">{{ claim.title }}</td>
+            <td>{{ claim.get_claim_types_display }}</td>
+            <td>{{ claim.user.get_username }}</td>
+            <td>{{ claim.amount }}</td>
+            <td class="text-muted small">{{ claim.description }}</td>
+            <td><span class="badge bg-warning text-dark">{{ claim.get_status_display }}</span></td>
+            <td class="text-muted small">{{ claim.created_at|date:"Y-m-d H:i" }}</td>
+            <td class="text-end">
+              {% if claim.user != user %}
+                <div class="d-inline-flex gap-2">
+                  <form method="post" action="{% url 'expenses:manager_approve_claim' claim.pk %}" class="m-0">
+                    {% csrf_token %}
+                    <button type="submit" class="btn btn-success btn-sm">Approve</button>
+                  </form>
+                  <form method="post" action="{% url 'expenses:manager_reject_claim' claim.pk %}" class="m-0">
+                    {% csrf_token %}
+                    <button type="submit" class="btn btn-outline-danger btn-sm">Reject</button>
+                  </form>
+                </div>
+              {% else %}
+                <span class="text-muted small">Self-submitted</span>
+              {% endif %}
+            </td>
+          </tr>
+          {% empty %}
+          <tr>
+            <td colspan="8" class="text-center text-muted py-4">
+              {% if search_query %}
+                No manager pending claims matched "{{ search_query }}".
+              {% else %}
+                No claims pending manager approval.
+              {% endif %}
+            </td>
+          </tr>
+          {% endfor %}
+        </tbody>
+      </table>
+    </div>
+  </div>
+  {% include 'expenses/includes/pagination.html' %}
+</div>
+{% endblock %}

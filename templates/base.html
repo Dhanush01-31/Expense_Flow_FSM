@@ -1,0 +1,129 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>{% block title %}Dashboard | Expense FSM{% endblock %}</title>
+  <link href="https://cdn.jsdelivr.net/npm/bootstrap@5.3.3/dist/css/bootstrap.min.css" rel="stylesheet">
+</head>
+<body class="bg-body-tertiary">
+  <div class="container-fluid p-0">
+    <div class="row g-0 min-vh-100">
+      <aside class="col-md-3 col-lg-2 bg-dark text-white d-flex flex-column">
+        <div class="offcanvas-md offcanvas-start bg-dark text-white flex-grow-1 d-flex flex-column" tabindex="-1" id="sidebarMenu" aria-labelledby="sidebarMenuLabel">
+          <div class="offcanvas-header border-bottom border-secondary">
+            <h5 class="offcanvas-title fw-semibold" id="sidebarMenuLabel">Expense FSM</h5>
+            <button type="button" class="btn-close btn-close-white" data-bs-dismiss="offcanvas" data-bs-target="#sidebarMenu" aria-label="Close"></button>
+          </div>
+          <div class="offcanvas-body d-flex flex-column flex-grow-1 p-3">
+            <a href="{% url 'expenses:dashboard' %}" class="d-none d-md-flex align-items-center mb-3 pb-3 border-bottom border-secondary text-white text-decoration-none">
+              <span class="fs-5 fw-semibold">Expense FSM</span>
+            </a>
+
+            <ul class="nav nav-pills flex-column mb-auto gap-3">
+              {% block sidebar_nav %}
+              <li class="nav-item">
+                <a href="{% url 'expenses:dashboard' %}" class="nav-link {% if request.resolver_match.url_name == 'dashboard' %}active{% else %}text-white{% endif %}">
+                  Dashboard
+                </a>
+              </li>
+              <li class="nav-item">
+                <a href="{% url 'expenses:claim_submit' %}" class="nav-link {% if request.resolver_match.url_name == 'claim_submit' %}active{% else %}text-white{% endif %}">
+                  Submit Claim
+                </a>
+              </li>
+              <li class="nav-item">
+                <a href="{% url 'expenses:my_claims' %}" class="nav-link {% if request.resolver_match.url_name == 'my_claims' %}active{% else %}text-white{% endif %}">
+                  My Claims
+                </a>
+              </li>
+              {% if is_manager_user %}
+              <li class="nav-item">
+                <a href="{% url 'expenses:manager_pending_list' %}" class="nav-link {% if request.resolver_match.url_name == 'manager_pending_list' %}active{% else %}text-white{% endif %}">
+                  Manager Pending
+                </a>
+              </li>
+              {% endif %}
+              {% if is_finance_manager_user %}
+              <li class="nav-item">
+                <a href="{% url 'expenses:finance_pending_list' %}" class="nav-link {% if request.resolver_match.url_name == 'finance_pending_list' %}active{% else %}text-white{% endif %}">
+                  Finance Pending
+                </a>
+              </li>
+              {% endif %}
+              {% if is_superadmin_user %}
+              <li class="nav-item">
+                <a href="{% url 'expenses:superadmin_pending_list' %}" class="nav-link {% if request.resolver_match.url_name == 'superadmin_pending_list' %}active{% else %}text-white{% endif %}">
+                  Superadmin Inspection
+                </a>
+              </li>
+              {% endif %}
+              {% if is_superadmin_user or is_manager_user or is_finance_manager_user %}
+              <li class="nav-item">
+                <a href="{% url 'expenses:approved_claims' %}" class="nav-link {% if request.resolver_match.url_name == 'approved_claims' %}active{% else %}text-white{% endif %}">
+                  Approved Claims
+                </a>
+              </li>
+              <li class="nav-item">
+                <a href="{% url 'expenses:rejected_claims' %}" class="nav-link {% if request.resolver_match.url_name == 'rejected_claims' %}active{% else %}text-white{% endif %}">
+                  Rejected Claims
+                </a>
+              </li>
+              {% endif %}
+              {% endblock %}
+            </ul>
+
+            <hr class="border-secondary">
+
+            {% if user.is_authenticated %}
+            <div class="d-flex flex-column gap-2">
+              <div class="small text-secondary">
+                Signed in as <strong class="text-white">{{ user.get_username }}</strong>
+              </div>
+              <form method="post" action="{% url 'expenses:logout' %}" class="m-0">
+                {% csrf_token %}
+                <button type="submit" class="btn btn-outline-light btn-sm w-100">Logout</button>
+              </form>
+            </div>
+            {% endif %}
+          </div>
+        </div>
+      </aside>
+
+      <div class="col-md-9 col-lg-10 d-flex flex-column bg-body-tertiary">
+        <header class="navbar navbar-light bg-white border-bottom px-3 px-md-4 py-2">
+          <div class="d-flex align-items-center gap-2">
+            <button class="btn btn-outline-secondary btn-sm d-md-none" type="button" data-bs-toggle="offcanvas" data-bs-target="#sidebarMenu" aria-controls="sidebarMenu" aria-label="Toggle navigation">
+              Menu
+            </button>
+            <span class="navbar-brand mb-0 h6">{% block page_title %}Dashboard{% endblock %}</span>
+          </div>
+          <div class="ms-auto d-flex align-items-center gap-3">
+            {% if user.is_authenticated %}
+            <span class="text-muted small d-none d-sm-inline">{{ user.get_username }}</span>
+            <form method="post" action="{% url 'expenses:logout' %}" class="m-0">
+              {% csrf_token %}
+              <button type="submit" class="btn btn-outline-danger btn-sm">Logout</button>
+            </form>
+            {% endif %}
+          </div>
+        </header>
+
+        <main class="flex-grow-1 p-3 p-md-4">
+          {% if messages %}
+            {% for message in messages %}
+              <div class="alert alert-{{ message.tags|default:'info' }} alert-dismissible fade show" role="alert">
+                {{ message }}
+                <button type="button" class="btn-close" data-bs-dismiss="alert" aria-label="Close"></button>
+              </div>
+            {% endfor %}
+          {% endif %}
+          {% block content %}{% endblock %}
+        </main>
+      </div>
+    </div>
+  </div>
+  <script src="https://cdn.jsdelivr.net/npm/bootstrap@5.3.3/dist/js/bootstrap.bundle.min.js"></script>
+  {% block extra_js %}{% endblock %}
+</body>
+</html>
