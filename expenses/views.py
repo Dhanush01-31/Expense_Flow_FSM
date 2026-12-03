@@ -13,7 +13,7 @@ from django.contrib.auth.decorators import login_required
 from django.core.cache import cache
 from django.core.paginator import Paginator
 from django.db import transaction
-from django.db.models import Count, Q, Sum
+from django.db.models import Count, Q, Sum, prefetch_related_objects
 from django.db.models.functions import Coalesce
 from django.http import HttpResponse, JsonResponse
 from django.shortcuts import get_object_or_404, redirect, render
@@ -676,44 +676,45 @@ def download_claim_template_view(request):
 
 
 def _read_uploaded_rows(uploaded_file):
-    """Read rows from .xlsx or .csv using pandas+openpyxl with openpyxl/csv fallback."""
+    """Read non-empty rows from .xlsx (streaming read_only) or .csv."""
     filename = uploaded_file.name.lower()
     uploaded_file.seek(0)
-    try:
-        import pandas as pd
 
-        if filename.endswith('.csv'):
-            df = pd.read_csv(uploaded_file)
-        else:
-            df = pd.read_excel(uploaded_file, engine='openpyxl')
-        df.columns = [str(col).strip().rstrip('*').strip().lower() for col in df.columns]
-        df = df.dropna(how='all')
-        records = [
-            {'_row': int(idx) + 2, **row}
-            for idx, row in df.iterrows()
-        ]
-        return list(df.columns), records
-    except (ImportError, AttributeError):
-        uploaded_file.seek(0)
-        if filename.endswith('.csv'):
-            text = uploaded_file.read().decode('utf-8-sig')
-            rows = list(csv.reader(io.StringIO(text)))
-        else:
-            workbook = openpyxl.load_workbook(uploaded_file, data_only=True)
-            rows = list(workbook.active.iter_rows(values_only=True))
-
-        if not rows:
+    if filename.endswith('.csv'):
+        text = uploaded_file.read().decode('utf-8-sig')
+        row_iter = csv.reader(io.StringIO(text))
+        header_row = next(row_iter, None)
+        if not header_row:
             return [], []
-        headers = [str(col or '').strip().rstrip('*').strip().lower() for col in rows[0]]
+        headers = [str(col or '').strip().rstrip('*').strip().lower() for col in header_row]
         records = [
             {
                 '_row': row_num,
                 **dict(zip(headers, ['' if val is None else val for val in row])),
             }
-            for row_num, row in enumerate(rows[1:], start=2)
+            for row_num, row in enumerate(row_iter, start=2)
             if any(val is not None and str(val).strip() != '' for val in row)
         ]
         return headers, records
+
+    workbook = openpyxl.load_workbook(uploaded_file, read_only=True, data_only=True)
+    try:
+        row_iter = workbook.active.iter_rows(values_only=True)
+        header_row = next(row_iter, None)
+        if not header_row:
+            return [], []
+        headers = [str(col or '').strip().rstrip('*').strip().lower() for col in header_row]
+        records = [
+            {
+                '_row': row_num,
+                **dict(zip(headers, ['' if val is None else val for val in row])),
+            }
+            for row_num, row in enumerate(row_iter, start=2)
+            if any(val is not None and str(val).strip() != '' for val in row)
+        ]
+        return headers, records
+    finally:
+        workbook.close()
 
 
 def _clean_cell_text(value):
@@ -802,13 +803,14 @@ def bulk_create_claims_view(request):
         if not records:
             return _early_error('The uploaded file contains no claim rows.')
 
+        prefetch_related_objects([request.user], 'groups')
         valid_types = {val.lower(): val for val in Claim.ClaimTypes.values}
         route_superadmin = (
             is_manager(request.user) or is_finance_manager(request.user)
         ) and not is_superadmin(request.user)
 
         total_rows = len(records)
-        progress_step = max(1, total_rows // 25)
+        progress_step = max(1, total_rows // 10)
         row_errors = []
         claims_to_create = []
 
@@ -1318,6 +1320,7 @@ def _handle_bulk_decisions_upload(
         messages.error(request, error_message)
         return redirect(target_name)
 
+    prefetch_related_objects([request.user], 'groups')
     if not role_check(request.user):
         return _early_error(role_error_message, target_name='expenses:dashboard', status=403)
 
@@ -1357,81 +1360,78 @@ def _handle_bulk_decisions_upload(
     parsed_rows = []
     seen_claim_ids = set()
     total_records = len(records)
-    parse_step = max(1, total_records // 20) if total_records else 1
+    parse_step = max(1, total_records // 10) if total_records else 1
 
     for idx, row in enumerate(records, start=1):
         excel_row = row['_row']
         raw_action = _clean_cell_text(row.get('actions'))
-        if not raw_action:
-            continue
+        if raw_action:
+            raw_id = _clean_cell_text(row.get('claim_id'))
+            title = _clean_cell_text(row.get('title')) or '-'
+            raw_amount = _clean_cell_text(row.get('amount')) or '-'
 
-        raw_id = _clean_cell_text(row.get('claim_id'))
-        title = _clean_cell_text(row.get('title')) or '-'
-        raw_amount = _clean_cell_text(row.get('amount')) or '-'
-
-        row_issues = []
-        claim_id = None
-        if not raw_id:
-            row_issues.append('claim_id is required.')
-        else:
-            try:
-                decimal_id = Decimal(raw_id)
-                if (
-                    decimal_id != decimal_id.to_integral_value()
-                    or decimal_id <= 0
-                ):
-                    row_issues.append(f'claim_id "{raw_id}" must be a positive integer.')
-                else:
-                    claim_id = int(decimal_id)
-                    if claim_id in seen_claim_ids:
-                        row_issues.append(
-                            f'Duplicate claim_id {claim_id} in uploaded file.'
-                        )
+            row_issues = []
+            claim_id = None
+            if not raw_id:
+                row_issues.append('claim_id is required.')
+            else:
+                try:
+                    decimal_id = Decimal(raw_id)
+                    if (
+                        decimal_id != decimal_id.to_integral_value()
+                        or decimal_id <= 0
+                    ):
+                        row_issues.append(f'claim_id "{raw_id}" must be a positive integer.')
                     else:
-                        seen_claim_ids.add(claim_id)
-            except (InvalidOperation, ValueError):
-                row_issues.append(f'Invalid claim_id "{raw_id}".')
+                        claim_id = int(decimal_id)
+                        if claim_id in seen_claim_ids:
+                            row_issues.append(
+                                f'Duplicate claim_id {claim_id} in uploaded file.'
+                            )
+                        else:
+                            seen_claim_ids.add(claim_id)
+                except (InvalidOperation, ValueError):
+                    row_issues.append(f'Invalid claim_id "{raw_id}".')
 
-        action_key = raw_action.lower()
-        decision = None
-        if action_key in approve_values:
-            decision = 'approve'
-        elif action_key in reject_values:
-            decision = 'reject'
-        else:
-            allowed_display = ', '.join(sorted(approve_values | reject_values))
-            row_issues.append(
-                f'Invalid action "{raw_action}". Allowed: {allowed_display}.'
-            )
+            action_key = raw_action.lower()
+            decision = None
+            if action_key in approve_values:
+                decision = 'approve'
+            elif action_key in reject_values:
+                decision = 'reject'
+            else:
+                allowed_display = ', '.join(sorted(approve_values | reject_values))
+                row_issues.append(
+                    f'Invalid action "{raw_action}". Allowed: {allowed_display}.'
+                )
 
-        if row_issues:
-            row_errors.append(
-                {
-                    'row': excel_row,
-                    'title': f'#{raw_id or "?"} - {title}',
-                    'claim_types': raw_action,
-                    'amount': raw_amount,
-                    'description': _clean_cell_text(row.get('current_status')) or '-',
-                    'errors': ' | '.join(row_issues),
-                }
-            )
-            continue
-
-        parsed_rows.append(
-            {
-                'row': excel_row,
-                'claim_id': claim_id,
-                'decision': decision,
-                'raw_action': raw_action,
-            }
-        )
+            if row_issues:
+                row_errors.append(
+                    {
+                        'row': excel_row,
+                        'title': f'#{raw_id or "?"} - {title}',
+                        'claim_types': raw_action,
+                        'amount': raw_amount,
+                        'description': _clean_cell_text(row.get('current_status')) or '-',
+                        'errors': ' | '.join(row_issues),
+                    }
+                )
+            else:
+                parsed_rows.append(
+                    {
+                        'row': excel_row,
+                        'claim_id': claim_id,
+                        'decision': decision,
+                        'raw_action': raw_action,
+                    }
+                )
 
         if idx == 1 or idx % parse_step == 0 or idx == total_records:
             _set_upload_progress(
                 request.user.id,
                 upload_id,
                 phase='parsing',
-                percent=35 + int((idx / max(total_records, 1)) * 20),
+                percent=35 + int((idx / max(total_records, 1)) * 30),
                 message=f'Parsing row {idx} of {total_records}...',
                 processed=idx,
                 total=total_records,
@@ -1478,8 +1478,18 @@ def _handle_bulk_decisions_upload(
     rejected_count = 0
     skipped_idempotent = 0
     total_action_rows = len(parsed_rows) + len(row_errors)
-    fsm_total = max(len(parsed_rows), 1)
-    fsm_step = max(1, fsm_total // 20)
+
+    _set_upload_progress(
+        request.user.id,
+        upload_id,
+        phase='saving',
+        percent=75,
+        message=f'Validating FSM & updating {len(parsed_rows)} claim(s)...',
+        processed=total_records,
+        total=total_records,
+        valid_count=len(parsed_rows),
+        error_count=len(row_errors),
+    )
 
     try:
         with transaction.atomic():
@@ -1492,7 +1502,7 @@ def _handle_bulk_decisions_upload(
                 .filter(pk__in=claim_ids)
             }
 
-            for idx, item in enumerate(parsed_rows, start=1):
+            for item in parsed_rows:
                 claim = locked_claims.get(item['claim_id'])
                 if not claim:
                     row_errors.append(
@@ -1555,45 +1565,10 @@ def _handle_bulk_decisions_upload(
                     rejected_count += 1
                 claims_to_update.append(claim)
 
-                if idx == 1 or idx % fsm_step == 0 or idx == len(parsed_rows):
-                    _set_upload_progress(
-                        request.user.id,
-                        upload_id,
-                        phase='validating',
-                        percent=55 + int((idx / fsm_total) * 30),
-                        message=f'Checking FSM transitions ({idx} of {len(parsed_rows)})...',
-                        processed=idx,
-                        total=len(parsed_rows),
-                        valid_count=len(claims_to_update),
-                        error_count=len(row_errors),
-                    )
-
             if row_errors:
-                _set_upload_progress(
-                    request.user.id,
-                    upload_id,
-                    phase='saving',
-                    percent=90,
-                    message='Conflicts found; rolling back transaction...',
-                    processed=len(parsed_rows),
-                    total=len(parsed_rows),
-                    valid_count=0,
-                    error_count=len(row_errors),
-                )
                 raise _BulkDecisionRollback()
 
             if claims_to_update:
-                _set_upload_progress(
-                    request.user.id,
-                    upload_id,
-                    phase='saving',
-                    percent=90,
-                    message=f'Applying {len(claims_to_update)} decision(s)...',
-                    processed=len(parsed_rows),
-                    total=len(parsed_rows),
-                    valid_count=len(claims_to_update),
-                    error_count=0,
-                )
                 Claim.objects.bulk_update(
                     claims_to_update,
                     ['status', approval_field],

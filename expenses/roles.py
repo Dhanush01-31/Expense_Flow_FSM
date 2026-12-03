@@ -9,8 +9,8 @@ def _normalized_group_names(user):
     if not user or not user.is_authenticated:
         return set()
     return {
-        name.strip().lower().replace('_', ' ').replace('-', ' ')
-        for name in user.groups.values_list('name', flat=True)
+        group.name.strip().lower().replace('_', ' ').replace('-', ' ')
+        for group in user.groups.all()
     }
 
 

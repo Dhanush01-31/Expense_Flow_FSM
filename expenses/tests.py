@@ -452,3 +452,39 @@ class BulkUploadClaimsAndProgressTests(TestCase):
         mgr_html = self.client.get(reverse('expenses:manager_pending_list')).content.decode()
         self.assertIn('id="bulkResultModal"', create_html)
         self.assertIn('id="bulkResultModal"', mgr_html)
+
+    def test_bulk_decisions_uses_constant_queries_without_n_plus_one(self):
+        claims = Claim.objects.bulk_create(
+            [
+                Claim(
+                    title=f'Batch Claim {i}',
+                    claim_types=Claim.ClaimTypes.FOOD,
+                    user=self.employee,
+                    amount=Decimal('20.00'),
+                    description='Meal',
+                )
+                for i in range(50)
+            ]
+        )
+        self.client.force_login(self.manager)
+        upload = _make_xlsx_upload(
+            'batch_50_decisions.xlsx',
+            ['claim_id', 'actions'],
+            [[c.pk, 'Finance Pending' if i % 2 == 0 else 'Rejected'] for i, c in enumerate(claims)],
+        )
+
+        with self.assertLogs('expenses', level='INFO'):
+            with self.assertNumQueries(14):
+                resp = self.client.post(
+                    reverse('expenses:manager_bulk_decisions'),
+                    {'file': upload},
+                )
+        self.assertEqual(resp.status_code, 302)
+        self.assertEqual(
+            Claim.objects.filter(status=Claim.Status.FINANCE_PENDING).count(),
+            25,
+        )
+        self.assertEqual(
+            Claim.objects.filter(status=Claim.Status.REJECTED).count(),
+            25,
+        )

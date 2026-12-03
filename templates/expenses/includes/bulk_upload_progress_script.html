@@ -267,12 +267,13 @@
       function startPolling() {
         if (finished || pollTimer !== null || !progressUrl) return;
         pollProgress();
-        pollTimer = window.setInterval(pollProgress, 150);
+        pollTimer = window.setInterval(pollProgress, 250);
       }
 
       const xhr = new XMLHttpRequest();
       const actionUrl = form.getAttribute('action') || window.location.href;
       xhr.open((form.method || 'POST').toUpperCase(), actionUrl, true);
+      xhr.timeout = 120000;
       xhr.setRequestHeader('X-Requested-With', 'XMLHttpRequest');
 
       xhr.upload.addEventListener('progress', (uploadEvent) => {
@@ -325,8 +326,13 @@
 
         const errMsg = (payload && payload.error)
           ? payload.error
-          : 'Could not process the uploaded file. Please try again.';
+          : `Upload failed (HTTP ${xhr.status || 'error'}). Please try again.`;
         showError(errMsg);
+      };
+
+      xhr.ontimeout = () => {
+        stopPolling();
+        showError('Request timed out while processing the file. Please try a smaller batch.');
       };
 
       xhr.onerror = () => {
