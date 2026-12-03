@@ -1,0 +1,61 @@
+{% if page_obj.has_other_pages %}
+<div class="d-flex flex-column flex-sm-row justify-content-between align-items-center gap-2 p-3 border-top bg-white" style="border-bottom-left-radius: 12px; border-bottom-right-radius: 12px;">
+    <div class="text-muted small">
+        Showing <strong>{{ page_obj.start_index }}</strong> to <strong>{{ page_obj.end_index }}</strong> of <strong>{{ page_obj.paginator.count }}</strong> entr{{ page_obj.paginator.count|pluralize:"y,ies" }}
+    </div>
+    <nav aria-label="Table navigation">
+        <ul class="pagination pagination-sm mb-0">
+            <!-- First & Previous -->
+            {% if page_obj.has_previous %}
+            <li class="page-item">
+                <a class="page-link text-dark" href="?{% if tab_name %}tab={{ tab_name }}&{% endif %}{{ page_param }}=1" title="First Page">&laquo;&laquo;</a>
+            </li>
+            <li class="page-item">
+                <a class="page-link text-dark" href="?{% if tab_name %}tab={{ tab_name }}&{% endif %}{{ page_param }}={{ page_obj.previous_page_number }}" title="Previous Page">&lsaquo;</a>
+            </li>
+            {% else %}
+            <li class="page-item disabled">
+                <span class="page-link text-muted">&laquo;&laquo;</span>
+            </li>
+            <li class="page-item disabled">
+                <span class="page-link text-muted">&lsaquo;</span>
+            </li>
+            {% endif %}
+
+            <!-- Numbered Pages (Window around active) -->
+            {% for page_num in page_obj.paginator.page_range %}
+                {% if page_num == page_obj.number %}
+                    <li class="page-item active" aria-current="page">
+                        <span class="page-link bg-primary border-primary">{{ page_num }}</span>
+                    </li>
+                {% elif page_num > page_obj.number|add:'-3' and page_num < page_obj.number|add:'3' %}
+                    <li class="page-item">
+                        <a class="page-link text-dark" href="?{% if tab_name %}tab={{ tab_name }}&{% endif %}{{ page_param }}={{ page_num }}">{{ page_num }}</a>
+                    </li>
+                {% endif %}
+            {% endfor %}
+
+            <!-- Next & Last -->
+            {% if page_obj.has_next %}
+            <li class="page-item">
+                <a class="page-link text-dark" href="?{% if tab_name %}tab={{ tab_name }}&{% endif %}{{ page_param }}={{ page_obj.next_page_number }}" title="Next Page">&rsaquo;</a>
+            </li>
+            <li class="page-item">
+                <a class="page-link text-dark" href="?{% if tab_name %}tab={{ tab_name }}&{% endif %}{{ page_param }}={{ page_obj.paginator.num_pages }}" title="Last Page">&raquo;&raquo;</a>
+            </li>
+            {% else %}
+            <li class="page-item disabled">
+                <span class="page-link text-muted">&rsaquo;</span>
+            </li>
+            <li class="page-item disabled">
+                <span class="page-link text-muted">&raquo;&raquo;</span>
+            </li>
+            {% endif %}
+        </ul>
+    </nav>
+</div>
+{% elif page_obj.paginator.count > 0 %}
+<div class="d-flex justify-content-between align-items-center p-3 border-top bg-white text-muted small" style="border-bottom-left-radius: 12px; border-bottom-right-radius: 12px;">
+    <span>Showing all <strong>{{ page_obj.paginator.count }}</strong> entr{{ page_obj.paginator.count|pluralize:"y,ies" }}</span>
+</div>
+{% endif %}

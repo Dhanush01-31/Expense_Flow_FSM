@@ -1,0 +1,127 @@
+{% extends 'base.html' %}
+
+{% block title %}Sign In | ExpenseFlow Enterprise{% endblock %}
+
+{% block content %}
+<div class="row justify-content-center py-4">
+    <div class="col-md-7 col-lg-5">
+        <div class="card shadow-sm p-4 p-md-5 mb-4">
+            <!-- Brand Header -->
+            <div class="text-center mb-4">
+                <div class="d-inline-flex align-items-center justify-content-center rounded-3 mb-2" style="width: 48px; height: 48px; background: linear-gradient(135deg, #4f46e5 0%, #06b6d4 100%); color: #fff; font-size: 1.5rem; box-shadow: 0 4px 12px rgba(79, 70, 229, 0.3);">
+                    <i class="bi bi-wallet-fill"></i>
+                </div>
+                <h3 class="h4 fw-bold mb-1 text-dark">Welcome to ExpenseFlow</h3>
+                <p class="text-muted small">Sign in to manage and review corporate expense claims</p>
+            </div>
+
+            <!-- Login Form -->
+            <form method="post" novalidate>
+                {% csrf_token %}
+                {% if form.non_field_errors %}
+                    <div class="alert alert-danger py-2 px-3 small mb-3" role="alert">
+                        <i class="bi bi-exclamation-triangle-fill me-1"></i>{{ form.non_field_errors|striptags }}
+                    </div>
+                {% endif %}
+                {% for field in form %}
+                    <div class="mb-3">
+                        <label class="form-label fw-semibold text-dark small" for="{{ field.id_for_label }}">{{ field.label }}</label>
+                        {{ field }}
+                        {% if field.errors %}
+                            <div class="text-danger small mt-1"><i class="bi bi-exclamation-circle me-1"></i>{{ field.errors|striptags }}</div>
+                        {% endif %}
+                    </div>
+                {% endfor %}
+                <button type="submit" class="btn btn-primary w-100 py-2.5 fw-semibold mt-2 shadow-sm d-flex align-items-center justify-content-center gap-1.5">
+                    <i class="bi bi-box-arrow-in-right"></i> Sign In to Account
+                </button>
+            </form>
+
+            <div class="text-center mt-3 text-muted small">
+                Need a new employee or approver account?
+                <a href="{% url 'register' %}" class="fw-semibold text-primary text-decoration-none">Create account</a>
+            </div>
+        </div>
+
+        <!-- Pre-configured Demo Accounts Cheat Sheet -->
+        <div class="card shadow-sm p-4 bg-white border">
+            <div class="d-flex align-items-center justify-content-between gap-2 mb-2 pb-2 border-bottom">
+                <div class="d-flex align-items-center gap-2">
+                    <i class="bi bi-person-badge-fill text-primary"></i>
+                    <h6 class="fw-bold mb-0 text-dark small">Pre-configured Demo Accounts</h6>
+                </div>
+                <span class="badge bg-light text-muted border" style="font-size: 0.7rem;">{{ project_users|length }} active</span>
+            </div>
+            <p class="text-muted small mb-3" style="font-size: 0.75rem;">
+                Click <strong>Use</strong> on any account below to fill its credentials into the sign-in form.
+            </p>
+
+            <div class="table-responsive">
+                <table class="table table-sm table-hover align-middle mb-0" style="font-size: 0.75rem;">
+                    <thead>
+                        <tr>
+                            <th>User</th>
+                            <th>Role &amp; Workflow Authority</th>
+                            <th>Password</th>
+                            <th class="text-end">Action</th>
+                        </tr>
+                    </thead>
+                    <tbody>
+                        {% for account in project_users %}
+                        <tr>
+                            <td><code>{{ account.username }}</code></td>
+                            <td>
+                                <span class="badge {{ account.badge_class }}"{% if account.badge_style %} style="{{ account.badge_style }}"{% endif %}>{{ account.badge }}</span>
+                                {{ account.description }}
+                            </td>
+                            <td>
+                                {% if account.demo_password %}
+                                    <code class="text-dark">{{ account.demo_password }}</code>
+                                {% else %}
+                                    <span class="text-muted">Custom</span>
+                                {% endif %}
+                            </td>
+                            <td class="text-end">
+                                <button
+                                    type="button"
+                                    class="btn btn-outline-primary btn-sm py-0 px-2 fill-demo-btn"
+                                    style="font-size: 0.7rem;"
+                                    data-username="{{ account.username }}"
+                                    data-password="{{ account.demo_password|default:'' }}"
+                                >
+                                    Use
+                                </button>
+                            </td>
+                        </tr>
+                        {% empty %}
+                        <tr>
+                            <td colspan="4" class="text-center text-muted py-3">
+                                No active users found. Run <code>python manage.py setup_demo</code> or create an account.
+                            </td>
+                        </tr>
+                        {% endfor %}
+                    </tbody>
+                </table>
+            </div>
+        </div>
+    </div>
+</div>
+{% endblock %}
+
+{% block extra_js %}
+<script>
+document.querySelectorAll(".fill-demo-btn").forEach((btn) => {
+    btn.addEventListener("click", () => {
+        const usernameInput = document.getElementById("id_username");
+        const passwordInput = document.getElementById("id_password");
+        if (usernameInput) {
+            usernameInput.value = btn.dataset.username || "";
+        }
+        if (passwordInput) {
+            passwordInput.value = btn.dataset.password || "";
+            passwordInput.focus();
+        }
+    });
+});
+</script>
+{% endblock %}

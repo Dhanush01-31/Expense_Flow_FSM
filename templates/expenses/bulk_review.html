@@ -1,0 +1,271 @@
+{% extends 'base.html' %}
+
+{% block title %}Batch Review &amp; Approval | ExpenseFlow{% endblock %}
+
+{% block content %}
+<div class="row justify-content-center">
+    <div class="col-lg-10 col-xl-9">
+        <!-- Breadcrumbs & Header -->
+        <nav aria-label="breadcrumb" class="mb-3">
+            <ol class="breadcrumb small">
+                <li class="breadcrumb-item"><a href="{% url 'expense_list' %}" class="text-decoration-none text-muted">Dashboard</a></li>
+                <li class="breadcrumb-item active text-dark fw-semibold" aria-current="page">Batch Approver Console</li>
+            </ol>
+        </nav>
+
+        <div class="d-flex flex-column flex-md-row justify-content-between align-items-md-center gap-3 mb-4">
+            <div>
+                <div class="d-flex align-items-center gap-2 mb-1">
+                    <h2 class="h3 fw-bold mb-0 text-dark">Batch Review &amp; Decisions Console</h2>
+                    <span class="badge bg-warning-subtle text-warning-emphasis border border-warning-subtle rounded-pill px-2.5 py-1 small">
+                        Excel Integrated
+                    </span>
+                </div>
+                <p class="text-muted small mb-0">
+                    Review and decide on batches of claims offline using Excel with native interactive dropdowns.
+                </p>
+            </div>
+            <a href="{% url 'expense_list' %}" class="btn btn-outline-secondary btn-sm d-flex align-items-center gap-1 shadow-sm">
+                <i class="bi bi-arrow-left"></i> Back to Dashboard
+            </a>
+        </div>
+
+        <!-- 3-Step Executive Flow -->
+        <div class="card shadow-sm border-warning border-opacity-50 p-4 mb-4" style="background: linear-gradient(180deg, #fffbeb 0%, #ffffff 100%);">
+            <div class="d-flex align-items-center gap-2 mb-3">
+                <i class="bi bi-lightning-charge-fill text-warning fs-5"></i>
+                <h5 class="h6 fw-bold mb-0 text-dark">Offline Batch Decision Workflow</h5>
+            </div>
+
+            <div class="row g-3">
+                <!-- Step 1 -->
+                <div class="col-md-4">
+                    <div class="card p-3 h-100 bg-white border">
+                        <div class="d-flex align-items-center gap-2 mb-2">
+                            <span class="badge bg-primary rounded-circle" style="width: 22px; height: 22px; display: inline-flex; align-items: center; justify-content: center;">1</span>
+                            <span class="fw-bold text-dark small">Export Queue</span>
+                        </div>
+                        <p class="text-muted small mb-3" style="font-size: 0.75rem;">
+                            Download claims assigned to your tier with the Action dropdown column pre-built.
+                        </p>
+                        {% if pending_count > 0 %}
+                        <a href="{% url 'download_pending_claims_excel' %}" class="btn btn-sm btn-success w-100 d-flex align-items-center justify-content-center gap-1 shadow-sm">
+                            <i class="bi bi-file-earmark-excel"></i> Export ({{ pending_count }})
+                        </a>
+                        {% else %}
+                        <button class="btn btn-sm btn-outline-secondary w-100" disabled style="font-size: 0.75rem;">
+                            No Pending Claims
+                        </button>
+                        {% endif %}
+                    </div>
+                </div>
+
+                <!-- Step 2 -->
+                <div class="col-md-4">
+                    <div class="card p-3 h-100 bg-white border">
+                        <div class="d-flex align-items-center gap-2 mb-2">
+                            <span class="badge bg-primary rounded-circle" style="width: 22px; height: 22px; display: inline-flex; align-items: center; justify-content: center;">2</span>
+                            <span class="fw-bold text-dark small">Select in Excel</span>
+                        </div>
+                        <p class="text-muted small mb-2" style="font-size: 0.75rem;">
+                            Click the <strong>Action</strong> column in Excel to choose from the embedded dropdown:
+                        </p>
+                        <div class="d-flex flex-wrap gap-1 mb-2">
+                            <span class="badge bg-success-subtle text-success border border-success-subtle" style="font-size: 0.65rem;">Approved</span>
+                            <span class="badge bg-danger-subtle text-danger border border-danger-subtle" style="font-size: 0.65rem;">Rejected</span>
+                            <span class="badge bg-warning-subtle text-warning-emphasis border border-warning-subtle" style="font-size: 0.65rem;">Send Back</span>
+                        </div>
+                        <span class="text-muted d-block" style="font-size: 0.7rem;">Leave empty to skip without changing state.</span>
+                    </div>
+                </div>
+
+                <!-- Step 3 -->
+                <div class="col-md-4">
+                    <div class="card p-3 h-100 bg-white border">
+                        <div class="d-flex align-items-center gap-2 mb-2">
+                            <span class="badge bg-primary rounded-circle" style="width: 22px; height: 22px; display: inline-flex; align-items: center; justify-content: center;">3</span>
+                            <span class="fw-bold text-dark small">Upload &amp; Commit</span>
+                        </div>
+                        <p class="text-muted small mb-0" style="font-size: 0.75rem;">
+                            Upload your completed spreadsheet below. All transitions execute securely and record in the audit trail.
+                        </p>
+                    </div>
+                </div>
+            </div>
+        </div>
+
+        <!-- Upload Decided File Form -->
+        <div class="card shadow-sm p-4 p-md-5 mb-4">
+            <h5 class="h6 fw-bold mb-3 border-bottom pb-2 text-dark">
+                <i class="bi bi-cloud-arrow-up text-primary me-1.5"></i> Upload Decided Claims File (.xlsx)
+            </h5>
+
+            <form method="post" enctype="multipart/form-data">
+                {% csrf_token %}
+                <div class="mb-4">
+                    <label class="form-label fw-semibold text-dark small" for="{{ form.file.id_for_label }}">
+                        Select Decided Review Spreadsheet
+                    </label>
+                    <div class="input-group">
+                        <span class="input-group-text bg-light border-end-0 text-muted"><i class="bi bi-file-earmark-excel"></i></span>
+                        {{ form.file }}
+                    </div>
+                    {% if form.file.help_text %}
+                        <div class="form-text small text-muted">{{ form.file.help_text }}</div>
+                    {% endif %}
+                    {% if form.file.errors %}
+                        <div class="text-danger small mt-1">{{ form.file.errors|striptags }}</div>
+                    {% endif %}
+                </div>
+
+                <div class="d-flex justify-content-end gap-2">
+                    <a href="{% url 'expense_list' %}" class="btn btn-light border px-4">Cancel</a>
+                    <button type="submit" class="btn btn-primary px-4 d-flex align-items-center gap-1.5 shadow-sm">
+                        <i class="bi bi-check2-all"></i> Process Batch Decisions
+                    </button>
+                </div>
+            </form>
+        </div>
+
+        <!-- Results Breakdown Panel -->
+        {% if result %}
+        <div class="card shadow-sm p-4 mb-4">
+            <div class="d-flex flex-column flex-md-row justify-content-between align-items-md-center gap-2 border-bottom pb-3 mb-3">
+                <h5 class="h6 fw-bold mb-0 text-dark">
+                    <i class="bi bi-pie-chart-fill text-primary me-1.5"></i> Execution Results Breakdown
+                </h5>
+                <div class="d-flex flex-wrap gap-1">
+                    <span class="badge bg-success-subtle text-success border border-success-subtle px-2 py-1 small">
+                        <i class="bi bi-check-circle me-1"></i> {{ result.approved|length }} Approved
+                    </span>
+                    <span class="badge bg-danger-subtle text-danger border border-danger-subtle px-2 py-1 small">
+                        <i class="bi bi-x-circle me-1"></i> {{ result.rejected|length }} Rejected
+                    </span>
+                    <span class="badge bg-warning-subtle text-warning-emphasis border border-warning-subtle px-2 py-1 small">
+                        <i class="bi bi-arrow-counterclockwise me-1"></i> {{ result.sent_back|length }} Sent Back
+                    </span>
+                    <span class="badge bg-light text-secondary border px-2 py-1 small">
+                        {{ result.skipped|length }} Skipped
+                    </span>
+                    {% if result.errors %}
+                    <span class="badge bg-dark text-white px-2 py-1 small">
+                        {{ result.errors|length }} Errors
+                    </span>
+                    {% endif %}
+                </div>
+            </div>
+
+            <!-- Approved Table -->
+            {% if result.approved %}
+            <div class="mb-4">
+                <h6 class="fw-bold text-success small mb-2"><i class="bi bi-check-circle-fill me-1"></i> Successfully Approved ({{ result.approved|length }})</h6>
+                <div class="table-responsive">
+                    <table class="table table-sm table-hover align-middle mb-0">
+                        <thead>
+                            <tr>
+                                <th>Claim ID</th>
+                                <th>Title</th>
+                                <th>Advanced To</th>
+                                <th>Decision Memo</th>
+                            </tr>
+                        </thead>
+                        <tbody>
+                            {% for item in result.approved %}
+                            <tr>
+                                <td class="font-monospace text-muted small">#{{ item.id }}</td>
+                                <td><a href="{% url 'expense_detail' item.id %}" class="fw-semibold text-dark text-decoration-none">{{ item.title }}</a></td>
+                                <td><span class="badge bg-primary-subtle text-primary border border-primary-subtle">{{ item.new_state }}</span></td>
+                                <td class="text-muted small">{{ item.comment|default:"Approved via Excel batch review" }}</td>
+                            </tr>
+                            {% endfor %}
+                        </tbody>
+                    </table>
+                </div>
+            </div>
+            {% endif %}
+
+            <!-- Rejected Table -->
+            {% if result.rejected %}
+            <div class="mb-4">
+                <h6 class="fw-bold text-danger small mb-2"><i class="bi bi-x-circle-fill me-1"></i> Rejected Claims ({{ result.rejected|length }})</h6>
+                <div class="table-responsive">
+                    <table class="table table-sm table-hover align-middle mb-0">
+                        <thead>
+                            <tr>
+                                <th>Claim ID</th>
+                                <th>Title</th>
+                                <th>Recorded Feedback</th>
+                            </tr>
+                        </thead>
+                        <tbody>
+                            {% for item in result.rejected %}
+                            <tr>
+                                <td class="font-monospace text-muted small">#{{ item.id }}</td>
+                                <td><a href="{% url 'expense_detail' item.id %}" class="fw-semibold text-dark text-decoration-none">{{ item.title }}</a></td>
+                                <td class="text-danger small">{{ item.comment }}</td>
+                            </tr>
+                            {% endfor %}
+                        </tbody>
+                    </table>
+                </div>
+            </div>
+            {% endif %}
+
+            <!-- Sent Back Table -->
+            {% if result.sent_back %}
+            <div class="mb-4">
+                <h6 class="fw-bold text-warning-emphasis small mb-2"><i class="bi bi-arrow-counterclockwise me-1"></i> Sent Back to Draft for Revisions ({{ result.sent_back|length }})</h6>
+                <div class="table-responsive">
+                    <table class="table table-sm table-hover align-middle mb-0">
+                        <thead>
+                            <tr>
+                                <th>Claim ID</th>
+                                <th>Title</th>
+                                <th>Revision Instructions</th>
+                            </tr>
+                        </thead>
+                        <tbody>
+                            {% for item in result.sent_back %}
+                            <tr>
+                                <td class="font-monospace text-muted small">#{{ item.id }}</td>
+                                <td><a href="{% url 'expense_detail' item.id %}" class="fw-semibold text-dark text-decoration-none">{{ item.title }}</a></td>
+                                <td class="text-muted small">{{ item.comment }}</td>
+                            </tr>
+                            {% endfor %}
+                        </tbody>
+                    </table>
+                </div>
+            </div>
+            {% endif %}
+
+            <!-- Errors Table -->
+            {% if result.errors %}
+            <div class="mb-2">
+                <h6 class="fw-bold text-danger small mb-2"><i class="bi bi-exclamation-triangle-fill me-1"></i> Processing Diagnostics &amp; Errors ({{ result.errors|length }})</h6>
+                <div class="table-responsive">
+                    <table class="table table-sm table-bordered mb-0">
+                        <thead>
+                            <tr>
+                                <th style="width: 90px;">Row #</th>
+                                <th>Claim ID</th>
+                                <th>Error Reason</th>
+                            </tr>
+                        </thead>
+                        <tbody>
+                            {% for err in result.errors %}
+                            <tr>
+                                <td class="text-center fw-bold text-danger font-monospace">Row {{ err.row }}</td>
+                                <td class="font-monospace">#{{ err.id }}</td>
+                                <td class="text-danger small">{{ err.error }}</td>
+                            </tr>
+                            {% endfor %}
+                        </tbody>
+                    </table>
+                </div>
+            </div>
+            {% endif %}
+        </div>
+        {% endif %}
+    </div>
+</div>
+{% endblock %}

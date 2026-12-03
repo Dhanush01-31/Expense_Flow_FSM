@@ -1,0 +1,101 @@
+{% extends 'base.html' %}
+
+{% block title %}{{ heading }} | ExpenseFlow{% endblock %}
+
+{% block content %}
+<div class="row justify-content-center">
+    <div class="col-lg-8 col-xl-7">
+        <!-- Breadcrumbs -->
+        <nav aria-label="breadcrumb" class="mb-3">
+            <ol class="breadcrumb small">
+                <li class="breadcrumb-item"><a href="{% url 'expense_list' %}" class="text-decoration-none text-muted">Dashboard</a></li>
+                <li class="breadcrumb-item active text-dark fw-semibold" aria-current="page">{{ heading }}</li>
+            </ol>
+        </nav>
+
+        <div class="card shadow-sm p-4 p-md-5">
+            <div class="d-flex justify-content-between align-items-center mb-4 border-bottom pb-3">
+                <div>
+                    <h3 class="h4 fw-bold mb-1 text-dark">{{ heading }}</h3>
+                    <p class="text-muted small mb-0">Enter your expense details below. You can save as draft before submitting.</p>
+                </div>
+                <div class="rounded-circle bg-primary-subtle text-primary p-2.5 d-flex align-items-center justify-content-center" style="width: 44px; height: 44px;">
+                    <i class="bi bi-receipt-cutoff fs-4"></i>
+                </div>
+            </div>
+
+            <form method="post" novalidate>
+                {% csrf_token %}
+                <div class="row g-4">
+                    <!-- Title -->
+                    <div class="col-12">
+                        <label class="form-label fw-semibold text-dark small" for="{{ form.title.id_for_label }}">
+                            Expense Title / Description <span class="text-danger">*</span>
+                        </label>
+                        {{ form.title }}
+                        {% if form.title.errors %}
+                            <div class="text-danger small mt-1"><i class="bi bi-exclamation-circle me-1"></i>{{ form.title.errors|striptags }}</div>
+                        {% endif %}
+                    </div>
+
+                    <!-- Amount -->
+                    <div class="col-md-6">
+                        <label class="form-label fw-semibold text-dark small" for="{{ form.amount.id_for_label }}">
+                            Amount (USD) <span class="text-danger">*</span>
+                        </label>
+                        <div class="input-group">
+                            <span class="input-group-text bg-light border-end-0 fw-semibold text-muted">$</span>
+                            {{ form.amount }}
+                        </div>
+                        {% if form.amount.errors %}
+                            <div class="text-danger small mt-1"><i class="bi bi-exclamation-circle me-1"></i>{{ form.amount.errors|striptags }}</div>
+                        {% endif %}
+                    </div>
+
+                    <!-- Category -->
+                    <div class="col-md-6">
+                        <label class="form-label fw-semibold text-dark small" for="{{ form.category.id_for_label }}">
+                            Expense Category <span class="text-danger">*</span>
+                        </label>
+                        {{ form.category }}
+                        {% if form.category.errors %}
+                            <div class="text-danger small mt-1"><i class="bi bi-exclamation-circle me-1"></i>{{ form.category.errors|striptags }}</div>
+                        {% endif %}
+                    </div>
+
+                    <!-- Date -->
+                    <div class="col-md-6">
+                        <label class="form-label fw-semibold text-dark small" for="{{ form.expense_date.id_for_label }}">
+                            Date of Transaction <span class="text-danger">*</span>
+                        </label>
+                        {{ form.expense_date }}
+                        {% if form.expense_date.errors %}
+                            <div class="text-danger small mt-1"><i class="bi bi-exclamation-circle me-1"></i>{{ form.expense_date.errors|striptags }}</div>
+                        {% endif %}
+                    </div>
+
+                    <!-- Notes -->
+                    <div class="col-12">
+                        <label class="form-label fw-semibold text-dark small" for="{{ form.notes.id_for_label }}">
+                            Business Purpose &amp; Justification
+                        </label>
+                        {{ form.notes }}
+                        <div class="form-text small text-muted">Provide any vendor info, project codes, or memo for the approvers.</div>
+                        {% if form.notes.errors %}
+                            <div class="text-danger small mt-1"><i class="bi bi-exclamation-circle me-1"></i>{{ form.notes.errors|striptags }}</div>
+                        {% endif %}
+                    </div>
+
+                    <!-- Form Actions -->
+                    <div class="col-12 d-flex justify-content-end align-items-center gap-2 pt-2 border-top mt-4">
+                        <a href="{% url 'expense_list' %}" class="btn btn-light border px-4">Cancel</a>
+                        <button type="submit" class="btn btn-primary px-4 d-flex align-items-center gap-1.5 shadow-sm">
+                            <i class="bi bi-save"></i> Save Claim Draft
+                        </button>
+                    </div>
+                </div>
+            </form>
+        </div>
+    </div>
+</div>
+{% endblock %}
