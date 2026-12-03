@@ -1,3 +1,5 @@
 ﻿[2026-12-03 14:38:13,190] INFO expenses.views: Bulk decision upload COMMITTED | stage=Manager user=user5 file=manager_pending_claims.xlsx updated=10 skipped=0
 [2026-12-03 14:54:03,118] INFO expenses.views: Bulk decision upload COMMITTED | stage=Finance user=user9 file=finance_pending_claims.xlsx updated=8 skipped=0
 [2026-12-03 15:06:15,849] INFO expenses.views: Bulk decision upload COMMITTED | stage=Superadmin user=superadmin file=superadmin_pending_claims.xlsx updated=10 skipped=0
+[2026-12-03 15:48:15,298] INFO expenses.views: Bulk decision upload COMMITTED | stage=Manager user=user5 file=manager_pending_claims_with_actions.xlsx updated=5000 approved=4016 rejected=984 skipped=0
+[2026-12-03 15:52:15,839] INFO expenses.views: Bulk decision upload COMMITTED | stage=Finance user=user9 file=finance_pending_claims_with_actions.xlsx updated=4016 approved=3004 rejected=1012 skipped=0
