@@ -1,15 +1,21 @@
+import csv
+import io
+import math
 from decimal import Decimal, InvalidOperation
 
+import openpyxl
 from django.conf import settings
 from django.contrib import messages
 from django.contrib.auth import login, logout
 from django.contrib.auth.decorators import login_required
 from django.core.paginator import Paginator
 from django.db.models import Q
+from django.http import HttpResponse
 from django.shortcuts import get_object_or_404, redirect, render
 from django.utils.http import url_has_allowed_host_and_scheme
 from django.views.decorators.http import require_POST
 from django_fsm import can_proceed
+from openpyxl.styles import Font, PatternFill
 
 from .forms import ClaimForm, LoginForm
 from .models import Claim
@@ -488,4 +494,267 @@ def rejected_claims_view(request):
         request,
         'expenses/rejected_claims.html',
         context,
+    )
+
+
+@login_required
+def download_claim_template_view(request):
+    """Generate and download an Excel template with highlighted mandatory columns."""
+    workbook = openpyxl.Workbook()
+    sheet = workbook.active
+    sheet.title = 'Claims'
+
+    headers = ['title', 'claim_types', 'amount', 'description']
+    mandatory_fill = PatternFill(
+        start_color='DC3545',
+        end_color='DC3545',
+        fill_type='solid',
+    )
+    mandatory_font = Font(color='FFFFFF', bold=True)
+
+    for col_idx, header in enumerate(headers, start=1):
+        cell = sheet.cell(row=1, column=col_idx, value=header)
+        cell.fill = mandatory_fill
+        cell.font = mandatory_font
+
+    sheet.append(['Client Lunch', 'Food', 45.50, 'Lunch meeting with client'])
+
+    sheet.column_dimensions['A'].width = 25
+    sheet.column_dimensions['B'].width = 20
+    sheet.column_dimensions['C'].width = 15
+    sheet.column_dimensions['D'].width = 40
+
+    response = HttpResponse(
+        content_type='application/vnd.openxmlformats-officedocument.spreadsheetml.sheet'
+    )
+    response['Content-Disposition'] = 'attachment; filename="claim_upload_template.xlsx"'
+    workbook.save(response)
+    return response
+
+
+def _read_uploaded_rows(uploaded_file):
+    """Read rows from .xlsx or .csv using pandas+openpyxl with openpyxl/csv fallback."""
+    filename = uploaded_file.name.lower()
+    uploaded_file.seek(0)
+    try:
+        import pandas as pd
+
+        if filename.endswith('.csv'):
+            df = pd.read_csv(uploaded_file)
+        else:
+            df = pd.read_excel(uploaded_file, engine='openpyxl')
+        df.columns = [str(col).strip().rstrip('*').strip().lower() for col in df.columns]
+        df = df.dropna(how='all')
+        records = [
+            {'_row': int(idx) + 2, **row}
+            for idx, row in df.iterrows()
+        ]
+        return list(df.columns), records
+    except (ImportError, AttributeError):
+        uploaded_file.seek(0)
+        if filename.endswith('.csv'):
+            text = uploaded_file.read().decode('utf-8-sig')
+            rows = list(csv.reader(io.StringIO(text)))
+        else:
+            workbook = openpyxl.load_workbook(uploaded_file, data_only=True)
+            rows = list(workbook.active.iter_rows(values_only=True))
+
+        if not rows:
+            return [], []
+        headers = [str(col or '').strip().rstrip('*').strip().lower() for col in rows[0]]
+        records = [
+            {
+                '_row': row_num,
+                **dict(zip(headers, ['' if val is None else val for val in row])),
+            }
+            for row_num, row in enumerate(rows[1:], start=2)
+            if any(val is not None and str(val).strip() != '' for val in row)
+        ]
+        return headers, records
+
+
+def _clean_cell_text(value):
+    """Normalize blank/NaN spreadsheet cell values to trimmed strings."""
+    if value is None or (isinstance(value, float) and math.isnan(value)):
+        return ''
+    return str(value).strip()
+
+
+@login_required
+def bulk_create_claims_view(request):
+    """Bulk upload expense claims from an Excel (.xlsx) or CSV (.csv) file."""
+    if request.method == 'POST':
+        request.session.pop('bulk_upload_errors', None)
+        request.session.pop('bulk_upload_filename', None)
+
+        uploaded_file = request.FILES.get('file')
+        if not uploaded_file:
+            messages.error(request, 'Please select an Excel (.xlsx) or CSV (.csv) file.')
+            return render(
+                request,
+                'expenses/bulk_create_claims.html',
+                {'claim_types': Claim.ClaimTypes.values},
+            )
+
+        filename = uploaded_file.name.lower()
+        if not (filename.endswith('.csv') or filename.endswith('.xlsx')):
+            messages.error(request, 'Only .xlsx and .csv files are allowed.')
+            return render(
+                request,
+                'expenses/bulk_create_claims.html',
+                {'claim_types': Claim.ClaimTypes.values},
+            )
+
+        try:
+            columns, records = _read_uploaded_rows(uploaded_file)
+        except Exception as exc:
+            messages.error(request, f'Could not read the uploaded file: {exc}')
+            return render(
+                request,
+                'expenses/bulk_create_claims.html',
+                {'claim_types': Claim.ClaimTypes.values},
+            )
+
+        required_columns = ['title', 'claim_types', 'amount', 'description']
+        missing_columns = [col for col in required_columns if col not in columns]
+        if missing_columns:
+            messages.error(
+                request,
+                f"Missing mandatory columns: {', '.join(missing_columns)}",
+            )
+            return render(
+                request,
+                'expenses/bulk_create_claims.html',
+                {'claim_types': Claim.ClaimTypes.values},
+            )
+
+        if not records:
+            messages.error(request, 'The uploaded file contains no claim rows.')
+            return render(
+                request,
+                'expenses/bulk_create_claims.html',
+                {'claim_types': Claim.ClaimTypes.values},
+            )
+
+        valid_types = {val.lower(): val for val in Claim.ClaimTypes.values}
+        route_superadmin = (
+            is_manager(request.user) or is_finance_manager(request.user)
+        ) and not is_superadmin(request.user)
+
+        row_errors = []
+        claims_to_create = []
+        for row in records:
+            excel_row = row['_row']
+            title = _clean_cell_text(row.get('title'))
+            raw_type = _clean_cell_text(row.get('claim_types'))
+            raw_amount = _clean_cell_text(row.get('amount'))
+            description = _clean_cell_text(row.get('description'))
+
+            errors_for_row = []
+            if not title:
+                errors_for_row.append('Title is mandatory.')
+
+            claim_type = valid_types.get(raw_type.lower())
+            if not raw_type:
+                errors_for_row.append('Claim type is mandatory.')
+            elif not claim_type:
+                errors_for_row.append(f'Invalid claim_types "{raw_type}".')
+
+            amount = None
+            if not raw_amount:
+                errors_for_row.append('Amount is mandatory.')
+            else:
+                try:
+                    amount = Decimal(raw_amount)
+                    if amount <= Decimal('0'):
+                        errors_for_row.append('Amount must be greater than zero.')
+                except InvalidOperation:
+                    errors_for_row.append(f'Invalid amount "{raw_amount}".')
+
+            if not description:
+                errors_for_row.append('Description is mandatory.')
+
+            if errors_for_row:
+                row_errors.append(
+                    {
+                        'row': excel_row,
+                        'title': title or '-',
+                        'claim_types': raw_type or '-',
+                        'amount': raw_amount or '-',
+                        'description': description or '-',
+                        'errors': ' | '.join(errors_for_row),
+                    }
+                )
+                continue
+
+            claim = Claim(
+                title=title,
+                claim_types=claim_type,
+                user=request.user,
+                amount=amount,
+                description=description,
+            )
+            if route_superadmin:
+                claim.route_to_superadmin()
+            claims_to_create.append(claim)
+
+        if row_errors:
+            request.session['bulk_upload_errors'] = row_errors
+            request.session['bulk_upload_filename'] = uploaded_file.name
+            return redirect('expenses:bulk_upload_errors')
+
+        Claim.objects.bulk_create(claims_to_create, batch_size=500)
+        messages.success(
+            request,
+            f'{len(claims_to_create)} claims uploaded successfully.',
+        )
+        return redirect('expenses:my_claims')
+
+    return render(
+        request,
+        'expenses/bulk_create_claims.html',
+        {'claim_types': Claim.ClaimTypes.values},
+    )
+
+
+@login_required
+def bulk_upload_errors_view(request):
+    """Display paginated row-level validation errors from a bulk upload."""
+    row_errors = request.session.get('bulk_upload_errors')
+    if not row_errors:
+        messages.info(request, 'No bulk upload validation errors to display.')
+        return redirect('expenses:bulk_create_claims')
+
+    search_query = request.GET.get('q', '').strip()
+    filtered_errors = row_errors
+    if search_query:
+        q_lower = search_query.lower()
+        filtered_errors = [
+            item
+            for item in row_errors
+            if q_lower in str(item['row']).lower()
+            or q_lower in item['title'].lower()
+            or q_lower in item['claim_types'].lower()
+            or q_lower in item['amount'].lower()
+            or q_lower in item['description'].lower()
+            or q_lower in item['errors'].lower()
+        ]
+
+    paginator = Paginator(filtered_errors, 10)
+    page_obj = paginator.get_page(request.GET.get('page'))
+    elided_page_range = paginator.get_elided_page_range(
+        page_obj.number,
+        on_each_side=1,
+        on_ends=1,
+    )
+
+    return render(
+        request,
+        'expenses/bulk_upload_errors.html',
+        {
+            'page_obj': page_obj,
+            'elided_page_range': elided_page_range,
+            'search_query': search_query,
+            'filename': request.session.get('bulk_upload_filename', ''),
+        },
     )

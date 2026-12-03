@@ -9,6 +9,17 @@ urlpatterns = [
     path('login/', views.login_view, name='login'),
     path('logout/', views.logout_view, name='logout'),
     path('claim-submit/', views.claim_submit_view, name='claim_submit'),
+    path('bulk-create/', views.bulk_create_claims_view, name='bulk_create_claims'),
+    path(
+        'bulk-create/errors/',
+        views.bulk_upload_errors_view,
+        name='bulk_upload_errors',
+    ),
+    path(
+        'bulk-create/download-template/',
+        views.download_claim_template_view,
+        name='download_claim_template',
+    ),
     path('my-claims/', views.my_claims_view, name='my_claims'),
     path('approved-claims/', views.approved_claims_view, name='approved_claims'),
     path('rejected-claims/', views.rejected_claims_view, name='rejected_claims'),

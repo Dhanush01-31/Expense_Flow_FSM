@@ -33,6 +33,11 @@
                 </a>
               </li>
               <li class="nav-item">
+                <a href="{% url 'expenses:bulk_create_claims' %}" class="nav-link {% if request.resolver_match.url_name == 'bulk_create_claims' %}active{% else %}text-white{% endif %}">
+                  Bulk Upload
+                </a>
+              </li>
+              <li class="nav-item">
                 <a href="{% url 'expenses:my_claims' %}" class="nav-link {% if request.resolver_match.url_name == 'my_claims' %}active{% else %}text-white{% endif %}">
                   My Claims
                 </a>

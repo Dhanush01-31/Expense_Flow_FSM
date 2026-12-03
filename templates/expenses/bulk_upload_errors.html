@@ -1,0 +1,62 @@
+{% extends 'base.html' %}
+
+{% block title %}Bulk Upload Errors | Expense FSM{% endblock %}
+{% block page_title %}Bulk Upload Validation Errors{% endblock %}
+
+{% block content %}
+<div class="card border-0 shadow-lg">
+  <div class="card-header bg-white py-3 d-flex flex-wrap justify-content-between align-items-center gap-2">
+    <div>
+      <h1 class="h5 fw-bold mb-1">Bulk Upload Validation Errors</h1>
+      <p class="text-muted small mb-0">
+        {% if filename %}File: <strong>{{ filename }}</strong> — {% endif %}
+        No claims were imported. Fix the rows below and upload again.
+      </p>
+    </div>
+    <div class="d-flex flex-wrap align-items-center gap-2">
+      {% include 'expenses/includes/table_search.html' with placeholder='Search errors...' %}
+      <span class="badge bg-danger">{{ page_obj.paginator.count }} Error Rows</span>
+      <a href="{% url 'expenses:bulk_create_claims' %}" class="btn btn-primary btn-sm">Upload Corrected File</a>
+    </div>
+  </div>
+  <div class="card-body p-0">
+    <div class="table-responsive">
+      <table class="table table-hover align-middle mb-0">
+        <thead class="table-light">
+          <tr>
+            <th>Row #</th>
+            <th>Title</th>
+            <th>Claim Type</th>
+            <th>Amount</th>
+            <th>Description</th>
+            <th>Validation Errors</th>
+          </tr>
+        </thead>
+        <tbody>
+          {% for item in page_obj %}
+          <tr>
+            <td><span class="badge bg-secondary">Row {{ item.row }}</span></td>
+            <td class="fw-medium">{{ item.title }}</td>
+            <td>{{ item.claim_types }}</td>
+            <td>{{ item.amount }}</td>
+            <td class="text-muted small">{{ item.description }}</td>
+            <td class="text-danger small fw-medium">{{ item.errors }}</td>
+          </tr>
+          {% empty %}
+          <tr>
+            <td colspan="6" class="text-center text-muted py-4">
+              {% if search_query %}
+                No error rows matched "{{ search_query }}".
+              {% else %}
+                No validation errors found.
+              {% endif %}
+            </td>
+          </tr>
+          {% endfor %}
+        </tbody>
+      </table>
+    </div>
+  </div>
+  {% include 'expenses/includes/pagination.html' %}
+</div>
+{% endblock %}
