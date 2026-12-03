@@ -12,6 +12,7 @@ https://docs.djangoproject.com/en/6.1/ref/settings/
 
 import os
 from pathlib import Path
+from urllib.parse import parse_qs, unquote, urlparse
 
 from django.contrib.messages import constants as messages
 from dotenv import load_dotenv
@@ -20,17 +21,67 @@ from dotenv import load_dotenv
 BASE_DIR = Path(__file__).resolve().parent.parent
 load_dotenv(BASE_DIR / '.env')
 
+SERVERTYPE = (
+    os.environ.get('SERVERTYPE') or os.environ.get('SERVER') or 'development'
+).strip().lower()
+IS_PRODUCTION = SERVERTYPE == 'production'
+
+
+def _csv_env(name, default):
+    """Parse a comma-separated environment variable into a stripped list."""
+    raw = os.environ.get(name, '')
+    items = [item.strip() for item in raw.split(',') if item.strip()]
+    return items or list(default)
+
+
+def _postgres_from_url(url):
+    """Parse a PostgreSQL connection URL into a Django DATABASES config dict."""
+    parsed = urlparse(url)
+    query = parse_qs(parsed.query)
+    options = {key: values[-1] for key, values in query.items() if values}
+    options.setdefault('sslmode', 'require')
+    return {
+        'ENGINE': 'django.db.backends.postgresql',
+        'NAME': unquote(parsed.path.lstrip('/')),
+        'USER': unquote(parsed.username or ''),
+        'PASSWORD': unquote(parsed.password or ''),
+        'HOST': parsed.hostname or '',
+        'PORT': str(parsed.port or '5432'),
+        'CONN_MAX_AGE': 0,
+        'DISABLE_SERVER_SIDE_CURSORS': True,
+        'OPTIONS': options,
+    }
+
 
 # Quick-start development settings - unsuitable for production
 # See https://docs.djangoproject.com/en/6.1/howto/deployment/checklist/
 
-# SECURITY WARNING: keep the secret key used in production secret!
-SECRET_KEY = 'django-insecure-o&xo^487sx9c^uw=8*ip&kql6)1zce&-_(2i#a(4vv(x@^+iff'
+SECRET_KEY = (
+    os.environ.get('SECRET_KEY')
+    or os.environ.get('DJANGO_SECRET_KEY')
+    or 'django-insecure-o&xo^487sx9c^uw=8*ip&kql6)1zce&-_(2i#a(4vv(x@^+iff'
+)
 
-# SECURITY WARNING: don't run with debug turned on in production!
-DEBUG = True
+DEBUG = (
+    os.environ.get('DEBUG', 'False').strip().lower() == 'true'
+    if IS_PRODUCTION
+    else os.environ.get('DEBUG', 'True').strip().lower() == 'true'
+)
 
-ALLOWED_HOSTS = []
+ALLOWED_HOSTS = (
+    _csv_env('ALLOWED_HOSTS', ['.vercel.app', 'localhost', '127.0.0.1'])
+    if IS_PRODUCTION
+    else _csv_env('ALLOWED_HOSTS', ['localhost', '127.0.0.1'])
+)
+
+if IS_PRODUCTION:
+    CSRF_TRUSTED_ORIGINS = _csv_env(
+        'CSRF_TRUSTED_ORIGINS',
+        ['https://*.vercel.app'],
+    )
+    SECURE_PROXY_SSL_HEADER = ('HTTP_X_FORWARDED_PROTO', 'https')
+    SESSION_COOKIE_SECURE = True
+    CSRF_COOKIE_SECURE = True
 
 
 # Application definition
@@ -47,6 +98,7 @@ INSTALLED_APPS = [
 
 MIDDLEWARE = [
     'django.middleware.security.SecurityMiddleware',
+    'whitenoise.middleware.WhiteNoiseMiddleware',
     'django.contrib.sessions.middleware.SessionMiddleware',
     'django.middleware.common.CommonMiddleware',
     'django.middleware.csrf.CsrfViewMiddleware',
@@ -80,16 +132,29 @@ WSGI_APPLICATION = 'expense_fsm.wsgi.application'
 # https://docs.djangoproject.com/en/6.1/ref/settings/#databases
 
 
-DATABASES = {
-    'default': {
-    'ENGINE': 'django.db.backends.postgresql',
-    'NAME': os.environ.get('DB_NAME', 'Expense_FSM'),
-    'USER': os.environ.get('DB_USER', 'postgres'),
-    'PASSWORD': os.environ.get('DB_PASSWORD', ''),
-    'HOST': os.environ.get('DB_HOST', 'localhost'),
-    'PORT': os.environ.get('DB_PORT', '5432'),
-}
-}
+if IS_PRODUCTION and os.environ.get('DATABASE_URL'):
+    DATABASES = {
+        'default': _postgres_from_url(os.environ['DATABASE_URL']),
+    }
+else:
+    DATABASES = {
+        'default': {
+            'ENGINE': 'django.db.backends.postgresql',
+            'NAME': os.environ.get('DB_NAME', 'Expense_FSM'),
+            'USER': os.environ.get('DB_USER', 'postgres'),
+            'PASSWORD': os.environ.get('DB_PASSWORD', ''),
+            'HOST': os.environ.get('DB_HOST', 'localhost'),
+            'PORT': os.environ.get('DB_PORT', '5432'),
+        }
+    }
+
+if IS_PRODUCTION:
+    CACHES = {
+        'default': {
+            'BACKEND': 'django.core.cache.backends.db.DatabaseCache',
+            'LOCATION': 'django_cache_table',
+        }
+    }
 
 
 # Password validation
@@ -126,7 +191,16 @@ USE_TZ = True
 # Static files (CSS, JavaScript, Images)
 # https://docs.djangoproject.com/en/6.1/howto/static-files/
 
-STATIC_URL = 'static/'
+STATIC_URL = '/static/'
+STATIC_ROOT = BASE_DIR / 'staticfiles'
+STORAGES = {
+    'default': {
+        'BACKEND': 'django.core.files.storage.FileSystemStorage',
+    },
+    'staticfiles': {
+        'BACKEND': 'whitenoise.storage.CompressedStaticFilesStorage',
+    },
+}
 
 
 # Email
@@ -153,7 +227,25 @@ MESSAGE_TAGS = {
 }
 
 # Logging for bulk workflow audit trail
-(BASE_DIR / 'logs').mkdir(exist_ok=True)
+LOGGING_HANDLERS = {
+    'console': {
+        'class': 'logging.StreamHandler',
+        'formatter': 'audit',
+    },
+}
+EXPENSES_LOG_HANDLERS = ['console']
+
+# Vercel functions have a read-only filesystem; only write log files locally.
+if not IS_PRODUCTION and not os.environ.get('VERCEL'):
+    (BASE_DIR / 'logs').mkdir(exist_ok=True)
+    LOGGING_HANDLERS['bulk_audit_file'] = {
+        'class': 'logging.FileHandler',
+        'filename': BASE_DIR / 'logs' / 'bulk_decisions.log',
+        'formatter': 'audit',
+        'encoding': 'utf-8',
+    }
+    EXPENSES_LOG_HANDLERS.append('bulk_audit_file')
+
 LOGGING = {
     'version': 1,
     'disable_existing_loggers': False,
@@ -163,21 +255,10 @@ LOGGING = {
             'style': '{',
         },
     },
-    'handlers': {
-        'console': {
-            'class': 'logging.StreamHandler',
-            'formatter': 'audit',
-        },
-        'bulk_audit_file': {
-            'class': 'logging.FileHandler',
-            'filename': BASE_DIR / 'logs' / 'bulk_decisions.log',
-            'formatter': 'audit',
-            'encoding': 'utf-8',
-        },
-    },
+    'handlers': LOGGING_HANDLERS,
     'loggers': {
         'expenses': {
-            'handlers': ['console', 'bulk_audit_file'],
+            'handlers': EXPENSES_LOG_HANDLERS,
             'level': 'INFO',
             'propagate': False,
         },
