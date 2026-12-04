@@ -60,38 +60,42 @@ def Pending_count(request):
     return {'pending_count':0}
 
 
-def pending_review_counts(request):
-    """Expose pending review counts for Manager, Finance Manager, and Superadmin navlinks."""
-    defaults = {
-        'manager_pending_count': 0,
-        'finance_pending_count': 0,
-        'superadmin_pending_count': 0,
-    }
-    user = getattr(request, 'user', None)
-    if not (user and user.is_authenticated):
-        return defaults
+def pending_manager_count(request):
 
-    need_manager = is_manager(user)
-    need_finance = is_finance_manager(user)
-    need_superadmin = is_superadmin(user)
-    if not (need_manager or need_finance or need_superadmin):
-        return defaults
+    user = request.user
 
-    counts_by_status = dict(
-        Claim.objects.filter(
-            status__in=[
-                Claim.Status.MANAGER_PENDING,
-                Claim.Status.FINANCE_PENDING,
-                Claim.Status.SUPERADMIN_PENDING,
-            ]
-        )
-        .order_by()
-        .values('status')
-        .annotate(total=Count('id'))
-        .values_list('status', 'total')
-    )
-    return {
-        'manager_pending_count': counts_by_status.get(Claim.Status.MANAGER_PENDING, 0) if need_manager else 0,
-        'finance_pending_count': counts_by_status.get(Claim.Status.FINANCE_PENDING, 0) if need_finance else 0,
-        'superadmin_pending_count': counts_by_status.get(Claim.Status.SUPERADMIN_PENDING, 0) if need_superadmin else 0,
-    }
+    if user and user.is_authenticated:
+
+        manager_pending = Claim.objects.filter(status=Claim.Status.MANAGER_PENDING).count()
+
+        return {'manager_pending':manager_pending}
+    
+    return {'manager_pending':0}
+
+
+
+def pending_finance_count(request):
+
+    user = request.user
+
+    if user and user.is_authenticated:
+
+        finance_pending = Claim.objects.filter(status = Claim.Status.FINANCE_PENDING).count()
+
+        return {'finance_pending':finance_pending}
+    
+    return {'finance_pending':0}
+
+
+
+def pending_superadmin_count(request):
+
+    user = request.user
+
+    if user and user.is_superuser:
+
+        superuser_pending = Claim.objects.filter(status=Claim.Status.SUPERADMIN_PENDING)
+
+        return {'superuser_pending':superuser_pending}
+    
+    return {'superuser_pending':0}
