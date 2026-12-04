@@ -640,6 +640,34 @@ def rejected_claims_view(request):
     )
 
 
+def _add_excel_dropdown(
+    sheet,
+    *,
+    cell_range,
+    options,
+    prompt_title,
+    error_title=None,
+):
+    """Attach an Excel list DataValidation dropdown to the given cell range."""
+    options_list = list(options)
+    options_text = ', '.join(options_list)
+    dv = DataValidation(
+        type='list',
+        formula1=f'"{",".join(options_list)}"',
+        allow_blank=True,
+    )
+    dv.promptTitle = prompt_title
+    dv.prompt = f'Select one of: {options_text}'
+    dv.showInputMessage = True
+    dv.showErrorMessage = True
+    if error_title:
+        dv.errorTitle = error_title
+        dv.error = f'Select one of: {options_text}'
+    sheet.add_data_validation(dv)
+    dv.add(cell_range)
+    return dv
+
+
 @login_required
 def download_claim_template_view(request):
     """Generate and download an Excel template with highlighted mandatory columns."""
@@ -660,7 +688,17 @@ def download_claim_template_view(request):
         cell.fill = mandatory_fill
         cell.font = mandatory_font
 
-    sheet.append(['Client Lunch', 'Food', 45.50, 'Lunch meeting with client'])
+    claim_type_choices = Claim.ClaimTypes.values
+    sheet.append(['Client Lunch', Claim.ClaimTypes.FOOD.value, 45.50, 'Lunch meeting with client'])
+
+    claim_type_col_letter = get_column_letter(headers.index('claim_types') + 1)
+    _add_excel_dropdown(
+        sheet,
+        cell_range=f'{claim_type_col_letter}2:{claim_type_col_letter}1048576',
+        options=claim_type_choices,
+        prompt_title='Claim Type',
+        error_title='Invalid Claim Type',
+    )
 
     sheet.column_dimensions['A'].width = 25
     sheet.column_dimensions['B'].width = 20
@@ -1170,17 +1208,12 @@ def _export_pending_claims_excel(
     action_col_letter = get_column_letter(action_col_idx)
     max_row = max(sheet.max_row, 2)
 
-    dv = DataValidation(
-        type='list',
-        formula1=f'"{",".join(action_choices)}"',
-        allow_blank=True,
+    _add_excel_dropdown(
+        sheet,
+        cell_range=f'{action_col_letter}2:{action_col_letter}{max_row}',
+        options=action_choices,
+        prompt_title='Decision Action',
     )
-    dv.promptTitle = 'Decision Action'
-    dv.prompt = f'Select one of: {", ".join(action_choices)}'
-    dv.showInputMessage = True
-    dv.showErrorMessage = True
-    sheet.add_data_validation(dv)
-    dv.add(f'{action_col_letter}2:{action_col_letter}{max_row}')
 
     column_widths = {
         'claim_id': 12,

@@ -488,3 +488,68 @@ class BulkUploadClaimsAndProgressTests(TestCase):
             Claim.objects.filter(status=Claim.Status.REJECTED).count(),
             25,
         )
+
+    def test_download_claim_template_includes_claim_types_dropdown(self):
+        self.client.force_login(self.employee)
+
+        response = self.client.get(reverse('expenses:download_claim_template'))
+
+        self.assertEqual(response.status_code, 200)
+        self.assertEqual(
+            response['Content-Type'],
+            'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet',
+        )
+        self.assertIn('claim_upload_template.xlsx', response['Content-Disposition'])
+
+        workbook = openpyxl.load_workbook(io.BytesIO(response.content))
+        sheet = workbook['Claims']
+        self.assertEqual(
+            [cell.value for cell in sheet[1]],
+            ['title', 'claim_types', 'amount', 'description'],
+        )
+        self.assertEqual(sheet['B2'].value, Claim.ClaimTypes.FOOD.value)
+
+        validations = sheet.data_validations.dataValidation
+        self.assertEqual(len(validations), 1)
+        dv = validations[0]
+        self.assertEqual(dv.type, 'list')
+        self.assertEqual(dv.formula1, f'"{",".join(Claim.ClaimTypes.values)}"')
+        self.assertEqual(str(dv.sqref), 'B2:B1048576')
+        self.assertTrue(dv.showInputMessage)
+        self.assertTrue(dv.showErrorMessage)
+
+        # Downloaded template can be uploaded directly back to bulk_create_claims
+        template_upload = SimpleUploadedFile(
+            'claim_upload_template.xlsx',
+            response.content,
+            content_type='application/vnd.openxmlformats-officedocument.spreadsheetml.sheet',
+        )
+        upload_resp = self.client.post(
+            reverse('expenses:bulk_create_claims'),
+            {'file': template_upload},
+        )
+        self.assertRedirects(upload_resp, reverse('expenses:my_claims'))
+        self.assertEqual(Claim.objects.count(), 1)
+        self.assertEqual(Claim.objects.get().claim_types, Claim.ClaimTypes.FOOD)
+
+    def test_export_manager_pending_preserves_actions_dropdown(self):
+        Claim.objects.create(
+            title='Pending Claim',
+            claim_types=Claim.ClaimTypes.FOOD,
+            user=self.employee,
+            amount=Decimal('25.00'),
+            description='Lunch',
+        )
+        self.client.force_login(self.manager)
+
+        response = self.client.get(reverse('expenses:export_manager_pending'))
+
+        self.assertEqual(response.status_code, 200)
+        workbook = openpyxl.load_workbook(io.BytesIO(response.content))
+        sheet = workbook['Manager Pending']
+        validations = sheet.data_validations.dataValidation
+        self.assertEqual(len(validations), 1)
+        dv = validations[0]
+        self.assertEqual(dv.type, 'list')
+        self.assertEqual(dv.formula1, '"Finance Pending,Rejected"')
+        self.assertEqual(str(dv.sqref), 'I2')
