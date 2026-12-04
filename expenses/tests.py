@@ -677,3 +677,62 @@ class BulkUploadClaimsAndProgressTests(TestCase):
             [c.claim_id for c in mgr_resp.context['page_obj']],
             ['CLM-OTHER-11'],
         )
+
+    def test_navbar_pending_review_counts_and_99_plus_cap(self):
+        finance_group, _ = Group.objects.get_or_create(name='Finance Manager')
+        superadmin_group, _ = Group.objects.get_or_create(name='Superadmin')
+
+        finance_user = User.objects.create_user(username='fin1', password='pw')
+        finance_user.groups.add(finance_group)
+
+        superadmin_user = User.objects.create_user(username='sup1', password='pw')
+        superadmin_user.groups.add(superadmin_group)
+
+        Claim.objects.bulk_create(
+            [
+                Claim(
+                    claim_id=f'CLM-MGR-{i:03d}',
+                    title=f'Mgr Pending {i}',
+                    claim_types=Claim.ClaimTypes.FOOD,
+                    user=self.employee,
+                    amount=Decimal('10.00'),
+                    description='Meal',
+                    status=Claim.Status.MANAGER_PENDING,
+                )
+                for i in range(100)
+            ]
+        )
+        Claim.objects.create(
+            claim_id='CLM-FIN-001',
+            title='Finance Pending 1',
+            claim_types=Claim.ClaimTypes.FOOD,
+            user=self.employee,
+            amount=Decimal('20.00'),
+            description='Lunch',
+            status=Claim.Status.FINANCE_PENDING,
+            manager_approval=self.manager,
+        )
+        Claim.objects.create(
+            claim_id='CLM-SUP-001',
+            title='Superadmin Pending 1',
+            claim_types=Claim.ClaimTypes.OTHERS,
+            user=self.manager,
+            amount=Decimal('30.00'),
+            description='Travel',
+            status=Claim.Status.SUPERADMIN_PENDING,
+        )
+
+        self.client.force_login(self.manager)
+        mgr_dash = self.client.get(reverse('expenses:dashboard'))
+        self.assertEqual(mgr_dash.context['manager_pending_count'], 100)
+        self.assertIn('99+', mgr_dash.content.decode())
+
+        self.client.force_login(finance_user)
+        fin_dash = self.client.get(reverse('expenses:dashboard'))
+        self.assertEqual(fin_dash.context['finance_pending_count'], 1)
+        self.assertIn('>1<', fin_dash.content.decode().replace(' ', '').replace('\n', ''))
+
+        self.client.force_login(superadmin_user)
+        sup_dash = self.client.get(reverse('expenses:dashboard'))
+        self.assertEqual(sup_dash.context['superadmin_pending_count'], 1)
+        self.assertIn('>1<', sup_dash.content.decode().replace(' ', '').replace('\n', ''))

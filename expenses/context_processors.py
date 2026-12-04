@@ -1,6 +1,6 @@
 from .roles import is_employee, is_finance_manager, is_manager, is_superadmin
 from .models import Claim
-from django.db.models import Q
+from django.db.models import Count, Q
 
 def role_flags(request):
     """Expose role boolean flags to templates."""
@@ -53,8 +53,45 @@ def Pending_count(request):
 
     if user and user.is_authenticated:
 
-        pending_count = Claim.objects.filter(Q(status=Claim.Status.MANAGER_PENDING) | Q(status=Claim.Status.MANAGER_PENDING),user=user).count() 
+        pending_count = Claim.objects.filter(Q(status=Claim.Status.MANAGER_PENDING) | Q(status=Claim.Status.FINANCE_PENDING),user=user).count() 
 
         return {'pending_count':pending_count}
     
     return {'pending_count':0}
+
+
+def pending_review_counts(request):
+    """Expose pending review counts for Manager, Finance Manager, and Superadmin navlinks."""
+    defaults = {
+        'manager_pending_count': 0,
+        'finance_pending_count': 0,
+        'superadmin_pending_count': 0,
+    }
+    user = getattr(request, 'user', None)
+    if not (user and user.is_authenticated):
+        return defaults
+
+    need_manager = is_manager(user)
+    need_finance = is_finance_manager(user)
+    need_superadmin = is_superadmin(user)
+    if not (need_manager or need_finance or need_superadmin):
+        return defaults
+
+    counts_by_status = dict(
+        Claim.objects.filter(
+            status__in=[
+                Claim.Status.MANAGER_PENDING,
+                Claim.Status.FINANCE_PENDING,
+                Claim.Status.SUPERADMIN_PENDING,
+            ]
+        )
+        .order_by()
+        .values('status')
+        .annotate(total=Count('id'))
+        .values_list('status', 'total')
+    )
+    return {
+        'manager_pending_count': counts_by_status.get(Claim.Status.MANAGER_PENDING, 0) if need_manager else 0,
+        'finance_pending_count': counts_by_status.get(Claim.Status.FINANCE_PENDING, 0) if need_finance else 0,
+        'superadmin_pending_count': counts_by_status.get(Claim.Status.SUPERADMIN_PENDING, 0) if need_superadmin else 0,
+    }

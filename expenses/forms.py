@@ -80,6 +80,7 @@ class ClaimForm(forms.ModelForm):
         ]
         for field_name in ('claim_id', 'title', 'claim_types', 'amount', 'description'):
             self.fields[field_name].required = True
+        self.fields['claim_id'].error_messages['required'] = 'Claim ID is required.'
 
     def clean_claim_id(self):
         """Strip whitespace and ensure claim_id is non-empty."""

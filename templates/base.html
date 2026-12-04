@@ -44,22 +44,31 @@
               </li>
               {% if is_manager_user %}
               <li class="nav-item">
-                <a href="{% url 'expenses:manager_pending_list' %}" class="nav-link {% if request.resolver_match.url_name == 'manager_pending_list' %}active{% else %}text-white{% endif %}">
-                  Manager Pending
+                <a href="{% url 'expenses:manager_pending_list' %}" class="nav-link d-flex justify-content-between align-items-center gap-2 {% if request.resolver_match.url_name == 'manager_pending_list' %}active{% else %}text-white{% endif %}">
+                  <span>Manager Pending</span>
+                  <span class="badge rounded-pill {% if manager_pending_count > 0 %}bg-danger{% else %}bg-warning text-dark{% endif %}">
+                    {% if manager_pending_count > 99 %}99+{% else %}{{ manager_pending_count|default:0 }}{% endif %}
+                  </span>
                 </a>
               </li>
               {% endif %}
               {% if is_finance_manager_user %}
               <li class="nav-item">
-                <a href="{% url 'expenses:finance_pending_list' %}" class="nav-link {% if request.resolver_match.url_name == 'finance_pending_list' %}active{% else %}text-white{% endif %}">
-                  Finance Pending
+                <a href="{% url 'expenses:finance_pending_list' %}" class="nav-link d-flex justify-content-between align-items-center gap-2 {% if request.resolver_match.url_name == 'finance_pending_list' %}active{% else %}text-white{% endif %}">
+                  <span>Finance Pending</span>
+                  <span class="badge rounded-pill {% if finance_pending_count > 0 %}bg-danger{% else %}bg-warning text-dark{% endif %}">
+                    {% if finance_pending_count > 99 %}99+{% else %}{{ finance_pending_count|default:0 }}{% endif %}
+                  </span>
                 </a>
               </li>
               {% endif %}
               {% if is_superadmin_user %}
               <li class="nav-item">
-                <a href="{% url 'expenses:superadmin_pending_list' %}" class="nav-link {% if request.resolver_match.url_name == 'superadmin_pending_list' %}active{% else %}text-white{% endif %}">
-                  Superadmin Inspection
+                <a href="{% url 'expenses:superadmin_pending_list' %}" class="nav-link d-flex justify-content-between align-items-center gap-2 {% if request.resolver_match.url_name == 'superadmin_pending_list' %}active{% else %}text-white{% endif %}">
+                  <span>Superadmin Inspection</span>
+                  <span class="badge rounded-pill {% if superadmin_pending_count > 0 %}bg-danger{% else %}bg-warning text-dark{% endif %}">
+                    {% if superadmin_pending_count > 99 %}99+{% else %}{{ superadmin_pending_count|default:0 }}{% endif %}
+                  </span>
                 </a>
               </li>
               {% endif %}

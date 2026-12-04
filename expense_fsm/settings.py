@@ -124,6 +124,7 @@ TEMPLATES = [
                 'expenses.context_processors.Approved_count',
                 'expenses.context_processors.Rejected_count',
                 'expenses.context_processors.Pending_count',
+                'expenses.context_processors.pending_review_counts',
             ],
         },
     },
