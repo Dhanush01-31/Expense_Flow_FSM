@@ -1531,6 +1531,10 @@ def _handle_bulk_decisions_upload(
         return redirect(target_url)
 
     claims_to_update = []
+    approved_pks = []
+    rejected_pks = []
+    approved_target_status = None
+    rejected_target_status = None
     approved_count = 0
     rejected_count = 0
     skipped_idempotent = 0
@@ -1551,13 +1555,14 @@ def _handle_bulk_decisions_upload(
     try:
         with transaction.atomic():
             claim_ids = sorted({item['claim_id'] for item in parsed_rows})
-            locked_claims = {
-                claim.claim_id: claim
-                for claim in Claim.objects.select_for_update(of=('self',))
-                .select_related('user')
-                .prefetch_related('user__groups')
-                .filter(claim_id__in=claim_ids)
-            }
+            claim_qs = Claim.objects.select_for_update(of=('self',)).filter(
+                claim_id__in=claim_ids
+            )
+            if stage == 'superadmin':
+                claim_qs = claim_qs.select_related('user').prefetch_related(
+                    'user__groups'
+                )
+            locked_claims = {claim.claim_id: claim for claim in claim_qs}
 
             for item in parsed_rows:
                 claim = locked_claims.get(item['claim_id'])
@@ -1620,19 +1625,26 @@ def _handle_bulk_decisions_upload(
                 if item['decision'] == 'approve':
                     transition_method(request.user)
                     approved_count += 1
+                    approved_pks.append(claim.pk)
+                    approved_target_status = claim.status
                 else:
                     transition_method()
                     rejected_count += 1
+                    rejected_pks.append(claim.pk)
+                    rejected_target_status = claim.status
                 claims_to_update.append(claim)
 
             if row_errors:
                 raise _BulkDecisionRollback()
 
-            if claims_to_update:
-                Claim.objects.bulk_update(
-                    claims_to_update,
-                    ['status', approval_field],
-                    batch_size=1000,
+            if approved_pks:
+                Claim.objects.filter(pk__in=approved_pks).update(
+                    status=approved_target_status,
+                    **{f'{approval_field}_id': request.user.pk},
+                )
+            if rejected_pks:
+                Claim.objects.filter(pk__in=rejected_pks).update(
+                    status=rejected_target_status,
                 )
     except _BulkDecisionRollback:
         pass
