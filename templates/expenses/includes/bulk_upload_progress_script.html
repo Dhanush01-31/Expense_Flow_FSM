@@ -11,9 +11,61 @@
   const modalStats = document.getElementById('bulkResultStats');
   const modalPrimaryBtn = document.getElementById('bulkResultPrimaryBtn');
   const modalErrorBtn = document.getElementById('bulkResultErrorBtn');
+  const overlayEl = document.getElementById('bulkProcessingOverlay');
+  const overlayTitle = document.getElementById('bulkOverlayTitle');
+  const overlayLabel = document.getElementById('bulkOverlayLabel');
+  const overlayDetail = document.getElementById('bulkOverlayDetail');
+  const overlayBar = document.getElementById('bulkOverlayBar');
+  const overlayProgressEl = overlayEl ? overlayEl.querySelector('.progress') : null;
 
   let reloadUrlOnClose = null;
   let navigatingFromModal = false;
+  let isBulkProcessing = false;
+
+  function showProcessingOverlay(titleText) {
+    isBulkProcessing = true;
+    if (!overlayEl) return;
+    if (overlayTitle && titleText) {
+      overlayTitle.textContent = titleText;
+    }
+    if (overlayLabel) {
+      overlayLabel.textContent = 'Starting upload...';
+    }
+    if (overlayDetail) {
+      overlayDetail.textContent = '';
+    }
+    if (overlayBar) {
+      overlayBar.className = 'progress-bar progress-bar-striped progress-bar-animated fw-semibold';
+      overlayBar.style.width = '0%';
+      overlayBar.textContent = '0%';
+    }
+    if (overlayProgressEl) {
+      overlayProgressEl.setAttribute('aria-valuenow', '0');
+    }
+    overlayEl.classList.remove('d-none');
+    overlayEl.classList.add('d-flex');
+  }
+
+  function hideProcessingOverlay() {
+    isBulkProcessing = false;
+    if (!overlayEl) return;
+    overlayEl.classList.remove('d-flex');
+    overlayEl.classList.add('d-none');
+  }
+
+  window.addEventListener('beforeunload', (event) => {
+    if (!isBulkProcessing) return;
+    event.preventDefault();
+    event.returnValue = '';
+  });
+
+  window.addEventListener('keydown', (event) => {
+    if (!isBulkProcessing) return;
+    const key = (event.key || '').toLowerCase();
+    if (event.key === 'F5' || ((event.ctrlKey || event.metaKey) && key === 'r')) {
+      event.preventDefault();
+    }
+  });
 
   if (modalEl) {
     [modalPrimaryBtn, modalErrorBtn].forEach((btn) => {
@@ -171,6 +223,7 @@
 
     window.addEventListener('pageshow', (event) => {
       if (event.persisted) {
+        hideProcessingOverlay();
         resetButton();
         wrapper.classList.add('d-none');
       }
@@ -195,6 +248,11 @@
         errorAlert.textContent = '';
       }
 
+      const isDecisionsForm = (form.getAttribute('action') || '').includes('decisions');
+      showProcessingOverlay(
+        isDecisionsForm ? 'Processing Bulk Decisions...' : 'Processing Bulk Claim Upload...'
+      );
+
       wrapper.classList.remove('d-none');
       bar.className = 'progress-bar progress-bar-striped progress-bar-animated fw-semibold';
       let maxPercent = 0;
@@ -207,15 +265,29 @@
         if (progressEl) {
           progressEl.setAttribute('aria-valuenow', String(clamped));
         }
+        if (overlayBar) {
+          overlayBar.style.width = `${clamped}%`;
+          overlayBar.textContent = `${clamped}%`;
+        }
+        if (overlayProgressEl) {
+          overlayProgressEl.setAttribute('aria-valuenow', String(clamped));
+        }
         if (message && label) {
           label.textContent = message;
+        }
+        if (message && overlayLabel) {
+          overlayLabel.textContent = message;
         }
         if (detail && detailText !== undefined) {
           detail.textContent = detailText;
         }
+        if (overlayDetail && detailText !== undefined) {
+          overlayDetail.textContent = detailText;
+        }
       }
 
       function showError(message) {
+        hideProcessingOverlay();
         bar.classList.remove('progress-bar-animated');
         bar.classList.add('bg-danger');
         if (label) {
@@ -320,6 +392,7 @@
           }
           updateProgress(100, payload.summary_text || 'Upload complete!');
           window.setTimeout(() => {
+            hideProcessingOverlay();
             showResultModal(payload, () => {
               resetButton();
               fileInput.value = '';

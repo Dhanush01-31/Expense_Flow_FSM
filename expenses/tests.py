@@ -454,11 +454,13 @@ class BulkUploadClaimsAndProgressTests(TestCase):
         )
         self.assertIn('2 approved, 1 rejected', payload['summary_text'])
 
-        # Both upload pages render the shared Bootstrap result modal
+        # Both upload pages render the shared Bootstrap result modal and blocking overlay
         create_html = self.client.get(reverse('expenses:bulk_create_claims')).content.decode()
         mgr_html = self.client.get(reverse('expenses:manager_pending_list')).content.decode()
         self.assertIn('id="bulkResultModal"', create_html)
         self.assertIn('id="bulkResultModal"', mgr_html)
+        self.assertIn('id="bulkProcessingOverlay"', create_html)
+        self.assertIn('id="bulkProcessingOverlay"', mgr_html)
 
     def test_bulk_decisions_uses_constant_queries_without_n_plus_one(self):
         claims = Claim.objects.bulk_create(

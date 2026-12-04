@@ -1,0 +1,37 @@
+<div
+  id="bulkProcessingOverlay"
+  class="position-fixed top-0 start-0 w-100 h-100 d-none align-items-center justify-content-center p-3"
+  style="z-index: 2000; background-color: rgba(15, 23, 42, 0.85); backdrop-filter: blur(4px);"
+  role="dialog"
+  aria-modal="true"
+  aria-labelledby="bulkOverlayTitle"
+>
+  <div class="card border-0 shadow-lg w-100" style="max-width: 28rem;">
+    <div class="card-body p-4 text-center">
+      <div class="spinner-border text-primary mb-3" role="status" aria-hidden="true"></div>
+      <h2 id="bulkOverlayTitle" class="h5 fw-bold mb-1">Processing Bulk Upload...</h2>
+      <p class="text-danger small fw-medium mb-3">
+        Please do not refresh, navigate away, or close this page until processing completes.
+      </p>
+      <div class="d-flex justify-content-between align-items-center small mb-1">
+        <span class="fw-medium text-secondary" id="bulkOverlayLabel">Starting upload...</span>
+        <span class="text-muted" id="bulkOverlayDetail"></span>
+      </div>
+      <div
+        class="progress"
+        role="progressbar"
+        aria-label="Bulk processing progress"
+        aria-valuemin="0"
+        aria-valuemax="100"
+        aria-valuenow="0"
+        style="height: 1.25rem;"
+      >
+        <div
+          id="bulkOverlayBar"
+          class="progress-bar progress-bar-striped progress-bar-animated fw-semibold"
+          style="width: 0%;"
+        >0%</div>
+      </div>
+    </div>
+  </div>
+</div>
