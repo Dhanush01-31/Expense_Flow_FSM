@@ -257,6 +257,10 @@
               detailParts = `${data.processed}/${data.total} rows · Valid: ${data.valid_count} · Errors: ${data.error_count}`;
             }
             updateProgress(data.percent || maxPercent, data.message || 'Processing...', detailParts);
+            if ((data.phase === 'done' || data.phase === 'error') && pollTimer !== null) {
+              window.clearInterval(pollTimer);
+              pollTimer = null;
+            }
           })
           .catch(() => {})
           .finally(() => {
@@ -267,7 +271,7 @@
       function startPolling() {
         if (finished || pollTimer !== null || !progressUrl) return;
         pollProgress();
-        pollTimer = window.setInterval(pollProgress, 250);
+        pollTimer = window.setInterval(pollProgress, 1000);
       }
 
       const xhr = new XMLHttpRequest();

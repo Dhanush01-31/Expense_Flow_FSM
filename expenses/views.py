@@ -866,7 +866,7 @@ def bulk_create_claims_view(request):
         ) and not is_superadmin(request.user)
 
         total_rows = len(records)
-        progress_step = max(1, total_rows // 10)
+        progress_step = max(25, total_rows // 4)
         row_errors = []
         claims_to_create = []
 
@@ -940,7 +940,7 @@ def bulk_create_claims_view(request):
                     claim.route_to_superadmin()
                 claims_to_create.append(claim)
 
-            if idx == 1 or idx % progress_step == 0 or idx == total_rows:
+            if idx == total_rows or (total_rows >= 20 and idx % progress_step == 0):
                 _set_upload_progress(
                     request.user.id,
                     upload_id,
@@ -1426,7 +1426,7 @@ def _handle_bulk_decisions_upload(
     parsed_rows = []
     seen_claim_ids = set()
     total_records = len(records)
-    parse_step = max(1, total_records // 10) if total_records else 1
+    parse_step = max(25, total_records // 4) if total_records else 1
 
     for idx, row in enumerate(records, start=1):
         excel_row = row['_row']
@@ -1483,7 +1483,7 @@ def _handle_bulk_decisions_upload(
                     }
                 )
 
-        if idx == 1 or idx % parse_step == 0 or idx == total_records:
+        if idx == total_records or (total_records >= 20 and idx % parse_step == 0):
             _set_upload_progress(
                 request.user.id,
                 upload_id,
@@ -1553,7 +1553,7 @@ def _handle_bulk_decisions_upload(
             claim_ids = sorted({item['claim_id'] for item in parsed_rows})
             locked_claims = {
                 claim.claim_id: claim
-                for claim in Claim.objects.select_for_update()
+                for claim in Claim.objects.select_for_update(of=('self',))
                 .select_related('user')
                 .prefetch_related('user__groups')
                 .filter(claim_id__in=claim_ids)
@@ -1632,10 +1632,22 @@ def _handle_bulk_decisions_upload(
                 Claim.objects.bulk_update(
                     claims_to_update,
                     ['status', approval_field],
-                    batch_size=500,
+                    batch_size=1000,
                 )
     except _BulkDecisionRollback:
         pass
+
+    _set_upload_progress(
+        request.user.id,
+        upload_id,
+        phase='finalizing',
+        percent=90,
+        message='Finalizing upload summary...',
+        processed=total_action_rows,
+        total=total_action_rows,
+        valid_count=0 if row_errors else len(claims_to_update),
+        error_count=len(row_errors),
+    )
 
     upload_summary = {
         'filename': uploaded_file.name,
