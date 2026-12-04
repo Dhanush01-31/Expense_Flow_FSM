@@ -25,6 +25,7 @@
       <table class="table table-hover align-middle mb-0">
         <thead class="table-light">
           <tr>
+            <th>Claim ID</th>
             <th>Title</th>
             <th>Claim Type</th>
             <th>Submitted By</th>
@@ -38,6 +39,7 @@
         <tbody>
           {% for claim in page_obj %}
           <tr>
+            <td><code>{{ claim.claim_id }}</code></td>
             <td class="fw-medium">{{ claim.title }}</td>
             <td>{{ claim.get_claim_types_display }}</td>
             <td>{{ claim.user.get_username }}</td>
@@ -64,7 +66,7 @@
           </tr>
           {% empty %}
           <tr>
-            <td colspan="8" class="text-center text-muted py-4">
+            <td colspan="9" class="text-center text-muted py-4">
               {% if search_query %}
                 No inspection claims matched "{{ search_query }}".
               {% else %}

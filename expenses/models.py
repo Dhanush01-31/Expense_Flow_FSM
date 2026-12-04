@@ -25,6 +25,7 @@ class Claim(ConcurrentTransitionMixin, models.Model):
         INVENTORY = 'Inventory', 'Inventory'
         OTHERS = 'Others', 'Others'
 
+    claim_id = models.CharField(max_length=50, unique=True)
     title = models.CharField(max_length=255)
     claim_types = models.CharField(
         max_length=50,

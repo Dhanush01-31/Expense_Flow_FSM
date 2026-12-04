@@ -52,13 +52,13 @@ class BulkUploadClaimsAndProgressTests(TestCase):
         self.client.force_login(self.employee)
         upload = _make_xlsx_upload(
             'mixed_claims.xlsx',
-            ['title', 'claim_types', 'amount', 'description'],
+            ['claim_id', 'title', 'claim_types', 'amount', 'description'],
             [
-                ['Team Lunch', 'Food', 45.50, 'Lunch with team'],
-                ['', 'Food', 20.00, 'Missing title'],
-                ['Hotel Stay', 'Accommodation', 320.00, 'Client trip'],
-                ['Invalid Category', 'Travel', 100.00, 'Unsupported type'],
-                ['Office Paper', 'Office Use', 18.25, 'A4 reams'],
+                ['CLM-001', 'Team Lunch', 'Food', 45.50, 'Lunch with team'],
+                ['CLM-002', '', 'Food', 20.00, 'Missing title'],
+                ['CLM-003', 'Hotel Stay', 'Accommodation', 320.00, 'Client trip'],
+                ['CLM-004', 'Invalid Category', 'Travel', 100.00, 'Unsupported type'],
+                ['CLM-005', 'Office Paper', 'Office Use', 18.25, 'A4 reams'],
             ],
         )
 
@@ -86,10 +86,10 @@ class BulkUploadClaimsAndProgressTests(TestCase):
         self.client.force_login(self.employee)
         upload = _make_xlsx_upload(
             'all_invalid.xlsx',
-            ['title', 'claim_types', 'amount', 'description'],
+            ['claim_id', 'title', 'claim_types', 'amount', 'description'],
             [
-                ['Bad Amount', 'Food', -10, 'Negative amount'],
-                ['Missing Desc', 'Food', 25, ''],
+                ['CLM-101', 'Bad Amount', 'Food', -10, 'Negative amount'],
+                ['CLM-102', 'Missing Desc', 'Food', 25, ''],
             ],
         )
 
@@ -109,10 +109,10 @@ class BulkUploadClaimsAndProgressTests(TestCase):
         self.client.force_login(self.manager)
         upload = _make_xlsx_upload(
             'all_valid.xlsx',
-            ['title', 'claim_types', 'amount', 'description'],
+            ['claim_id', 'title', 'claim_types', 'amount', 'description'],
             [
-                ['Printer Toner', 'Office Use', 99.95, 'Laser toner'],
-                ['Warehouse Labels', 'Inventory', 40.00, 'Shipping labels'],
+                ['CLM-201', 'Printer Toner', 'Office Use', 99.95, 'Laser toner'],
+                ['CLM-202', 'Warehouse Labels', 'Inventory', 40.00, 'Shipping labels'],
             ],
         )
 
@@ -134,10 +134,10 @@ class BulkUploadClaimsAndProgressTests(TestCase):
         self.client.force_login(self.employee)
         upload = _make_xlsx_upload(
             'ajax_mixed.xlsx',
-            ['title', 'claim_types', 'amount', 'description'],
+            ['claim_id', 'title', 'claim_types', 'amount', 'description'],
             [
-                ['Valid Snack', 'Food', 15.00, 'Snacks'],
-                ['Bad Row', 'Food', 'not-a-number', 'Broken amount'],
+                ['CLM-301', 'Valid Snack', 'Food', 15.00, 'Snacks'],
+                ['CLM-302', 'Bad Row', 'Food', 'not-a-number', 'Broken amount'],
             ],
         )
 
@@ -218,6 +218,7 @@ class BulkUploadClaimsAndProgressTests(TestCase):
 
     def test_bulk_decisions_keeps_atomic_rollback_and_supports_ajax_progress(self):
         c1 = Claim.objects.create(
+            claim_id='CLM-401',
             title='Valid Emp Claim',
             claim_types=Claim.ClaimTypes.FOOD,
             user=self.employee,
@@ -225,6 +226,7 @@ class BulkUploadClaimsAndProgressTests(TestCase):
             description='Lunch',
         )
         c2 = Claim.objects.create(
+            claim_id='CLM-402',
             title='Manager Self Claim',
             claim_types=Claim.ClaimTypes.FOOD,
             user=self.manager,
@@ -237,8 +239,8 @@ class BulkUploadClaimsAndProgressTests(TestCase):
             'decisions.xlsx',
             ['claim_id', 'actions'],
             [
-                [c1.pk, 'Finance Pending'],
-                [c2.pk, 'Finance Pending'],
+                [c1.claim_id, 'Finance Pending'],
+                [c2.claim_id, 'Finance Pending'],
             ],
         )
 
@@ -289,21 +291,21 @@ class BulkUploadClaimsAndProgressTests(TestCase):
 
         upload_1 = _make_xlsx_upload(
             'batch1.xlsx',
-            ['title', 'claim_types', 'amount', 'description'],
+            ['claim_id', 'title', 'claim_types', 'amount', 'description'],
             [
-                ['Taxi Fare', 'Others', 25.00, 'Airport cab'],
-                ['', 'Food', 10.00, 'Missing title'],
-                ['Lunch', 'Food', 30.00, 'Team lunch'],
+                ['CLM-501', 'Taxi Fare', 'Others', 25.00, 'Airport cab'],
+                ['CLM-502', '', 'Food', 10.00, 'Missing title'],
+                ['CLM-503', 'Lunch', 'Food', 30.00, 'Team lunch'],
             ],
         )
         self.client.post(reverse('expenses:bulk_create_claims'), {'file': upload_1})
 
         upload_2 = _make_xlsx_upload(
             'batch2.xlsx',
-            ['title', 'claim_types', 'amount', 'description'],
+            ['claim_id', 'title', 'claim_types', 'amount', 'description'],
             [
-                ['Hotel', 'Accommodation', 200.00, 'Client hotel'],
-                ['Markers', 'Office Use', 12.00, 'Whiteboard markers'],
+                ['CLM-504', 'Hotel', 'Accommodation', 200.00, 'Client hotel'],
+                ['CLM-505', 'Markers', 'Office Use', 12.00, 'Whiteboard markers'],
             ],
         )
         self.client.post(reverse('expenses:bulk_create_claims'), {'file': upload_2})
@@ -331,6 +333,7 @@ class BulkUploadClaimsAndProgressTests(TestCase):
 
     def test_dashboard_includes_decision_upload_counts_and_skips(self):
         c1 = Claim.objects.create(
+            claim_id='CLM-601',
             title='Emp Claim 1',
             claim_types=Claim.ClaimTypes.FOOD,
             user=self.employee,
@@ -342,7 +345,7 @@ class BulkUploadClaimsAndProgressTests(TestCase):
         decision_file_1 = _make_xlsx_upload(
             'mgr_batch1.xlsx',
             ['claim_id', 'actions'],
-            [[c1.pk, 'Finance Pending']],
+            [[c1.claim_id, 'Finance Pending']],
         )
         with self.assertLogs('expenses', level='INFO'):
             self.client.post(
@@ -354,7 +357,7 @@ class BulkUploadClaimsAndProgressTests(TestCase):
         decision_file_2 = _make_xlsx_upload(
             'mgr_batch2.xlsx',
             ['claim_id', 'actions'],
-            [[c1.pk, 'Finance Pending']],
+            [[c1.claim_id, 'Finance Pending']],
         )
         with self.assertLogs('expenses', level='INFO'):
             self.client.post(
@@ -374,6 +377,7 @@ class BulkUploadClaimsAndProgressTests(TestCase):
 
     def test_ajax_decisions_modal_returns_approved_and_rejected_counts(self):
         c1 = Claim.objects.create(
+            claim_id='CLM-701',
             title='Approve Claim 1',
             claim_types=Claim.ClaimTypes.FOOD,
             user=self.employee,
@@ -381,6 +385,7 @@ class BulkUploadClaimsAndProgressTests(TestCase):
             description='Breakfast',
         )
         c2 = Claim.objects.create(
+            claim_id='CLM-702',
             title='Approve Claim 2',
             claim_types=Claim.ClaimTypes.OTHERS,
             user=self.employee,
@@ -388,6 +393,7 @@ class BulkUploadClaimsAndProgressTests(TestCase):
             description='Cab',
         )
         c3 = Claim.objects.create(
+            claim_id='CLM-703',
             title='Reject Claim 3',
             claim_types=Claim.ClaimTypes.OFFICE_USE,
             user=self.employee,
@@ -395,6 +401,7 @@ class BulkUploadClaimsAndProgressTests(TestCase):
             description='Personal mouse',
         )
         c4 = Claim.objects.create(
+            claim_id='CLM-704',
             title='Already Approved Claim 4',
             claim_types=Claim.ClaimTypes.FOOD,
             user=self.employee,
@@ -409,10 +416,10 @@ class BulkUploadClaimsAndProgressTests(TestCase):
             'mgr_mixed_decisions.xlsx',
             ['claim_id', 'actions'],
             [
-                [c1.pk, 'Finance Pending'],
-                [c2.pk, 'Finance Pending'],
-                [c3.pk, 'Rejected'],
-                [c4.pk, 'Finance Pending'],
+                [c1.claim_id, 'Finance Pending'],
+                [c2.claim_id, 'Finance Pending'],
+                [c3.claim_id, 'Rejected'],
+                [c4.claim_id, 'Finance Pending'],
             ],
         )
 
@@ -457,6 +464,7 @@ class BulkUploadClaimsAndProgressTests(TestCase):
         claims = Claim.objects.bulk_create(
             [
                 Claim(
+                    claim_id=f'CLM-BATCH-{i:03d}',
                     title=f'Batch Claim {i}',
                     claim_types=Claim.ClaimTypes.FOOD,
                     user=self.employee,
@@ -470,7 +478,7 @@ class BulkUploadClaimsAndProgressTests(TestCase):
         upload = _make_xlsx_upload(
             'batch_50_decisions.xlsx',
             ['claim_id', 'actions'],
-            [[c.pk, 'Finance Pending' if i % 2 == 0 else 'Rejected'] for i, c in enumerate(claims)],
+            [[c.claim_id, 'Finance Pending' if i % 2 == 0 else 'Rejected'] for i, c in enumerate(claims)],
         )
 
         with self.assertLogs('expenses', level='INFO'):
@@ -505,16 +513,17 @@ class BulkUploadClaimsAndProgressTests(TestCase):
         sheet = workbook['Claims']
         self.assertEqual(
             [cell.value for cell in sheet[1]],
-            ['title', 'claim_types', 'amount', 'description'],
+            ['claim_id', 'title', 'claim_types', 'amount', 'description'],
         )
-        self.assertEqual(sheet['B2'].value, Claim.ClaimTypes.FOOD.value)
+        self.assertEqual(sheet['A2'].value, 'CLM-001')
+        self.assertEqual(sheet['C2'].value, Claim.ClaimTypes.FOOD.value)
 
         validations = sheet.data_validations.dataValidation
         self.assertEqual(len(validations), 1)
         dv = validations[0]
         self.assertEqual(dv.type, 'list')
         self.assertEqual(dv.formula1, f'"{",".join(Claim.ClaimTypes.values)}"')
-        self.assertEqual(str(dv.sqref), 'B2:B1048576')
+        self.assertEqual(str(dv.sqref), 'C2:C1048576')
         self.assertTrue(dv.showInputMessage)
         self.assertTrue(dv.showErrorMessage)
 
@@ -530,10 +539,13 @@ class BulkUploadClaimsAndProgressTests(TestCase):
         )
         self.assertRedirects(upload_resp, reverse('expenses:my_claims'))
         self.assertEqual(Claim.objects.count(), 1)
-        self.assertEqual(Claim.objects.get().claim_types, Claim.ClaimTypes.FOOD)
+        created = Claim.objects.get()
+        self.assertEqual(created.claim_id, 'CLM-001')
+        self.assertEqual(created.claim_types, Claim.ClaimTypes.FOOD)
 
     def test_export_manager_pending_preserves_actions_dropdown(self):
-        Claim.objects.create(
+        claim = Claim.objects.create(
+            claim_id='CLM-EXP-1',
             title='Pending Claim',
             claim_types=Claim.ClaimTypes.FOOD,
             user=self.employee,
@@ -547,9 +559,121 @@ class BulkUploadClaimsAndProgressTests(TestCase):
         self.assertEqual(response.status_code, 200)
         workbook = openpyxl.load_workbook(io.BytesIO(response.content))
         sheet = workbook['Manager Pending']
+        self.assertEqual(sheet['A2'].value, claim.claim_id)
         validations = sheet.data_validations.dataValidation
         self.assertEqual(len(validations), 1)
         dv = validations[0]
         self.assertEqual(dv.type, 'list')
         self.assertEqual(dv.formula1, '"Finance Pending,Rejected"')
         self.assertEqual(str(dv.sqref), 'I2')
+
+    def test_single_claim_submit_requires_unique_claim_id(self):
+        self.client.force_login(self.employee)
+
+        missing_resp = self.client.post(
+            reverse('expenses:claim_submit'),
+            {
+                'claim_id': '',
+                'title': 'Team Coffee',
+                'claim_types': Claim.ClaimTypes.FOOD,
+                'amount': '12.50',
+                'description': 'Morning coffee',
+            },
+        )
+        self.assertEqual(missing_resp.status_code, 200)
+        self.assertIn('Claim ID is required.', missing_resp.content.decode())
+        self.assertEqual(Claim.objects.count(), 0)
+
+        ok_resp = self.client.post(
+            reverse('expenses:claim_submit'),
+            {
+                'claim_id': 'CLM-SINGLE-1',
+                'title': 'Team Coffee',
+                'claim_types': Claim.ClaimTypes.FOOD,
+                'amount': '12.50',
+                'description': 'Morning coffee',
+            },
+        )
+        self.assertRedirects(ok_resp, reverse('expenses:dashboard'))
+        self.assertEqual(Claim.objects.count(), 1)
+        self.assertEqual(Claim.objects.get().claim_id, 'CLM-SINGLE-1')
+
+        dup_resp = self.client.post(
+            reverse('expenses:claim_submit'),
+            {
+                'claim_id': 'CLM-SINGLE-1',
+                'title': 'Duplicate ID',
+                'claim_types': Claim.ClaimTypes.FOOD,
+                'amount': '10.00',
+                'description': 'Should fail',
+            },
+        )
+        self.assertEqual(dup_resp.status_code, 200)
+        self.assertEqual(Claim.objects.count(), 1)
+
+    def test_bulk_create_rejects_missing_duplicate_and_existing_claim_id(self):
+        Claim.objects.create(
+            claim_id='CLM-EXISTING',
+            title='Existing Claim',
+            claim_types=Claim.ClaimTypes.FOOD,
+            user=self.employee,
+            amount=Decimal('15.00'),
+            description='Already in DB',
+        )
+        self.client.force_login(self.employee)
+        upload = _make_xlsx_upload(
+            'claim_id_errors.xlsx',
+            ['claim_id', 'title', 'claim_types', 'amount', 'description'],
+            [
+                ['', 'Missing ID', 'Food', 10.00, 'No ID'],
+                ['CLM-DUP', 'First Dup', 'Food', 20.00, 'Valid'],
+                ['CLM-DUP', 'Second Dup', 'Food', 30.00, 'Duplicate in file'],
+                ['CLM-EXISTING', 'Already Exists', 'Food', 40.00, 'Existing ID'],
+            ],
+        )
+
+        resp = self.client.post(
+            reverse('expenses:bulk_create_claims'),
+            {'file': upload},
+            follow=True,
+        )
+        self.assertRedirects(resp, reverse('expenses:bulk_upload_errors'))
+        self.assertEqual(Claim.objects.count(), 2)
+        html = resp.content.decode()
+        self.assertIn('Claim ID is mandatory.', html)
+        self.assertIn('Duplicate claim_id', html)
+        self.assertIn('already exists.', html)
+
+    def test_search_query_matches_claim_id(self):
+        Claim.objects.create(
+            claim_id='CLM-SEARCH-99',
+            title='Client Dinner',
+            claim_types=Claim.ClaimTypes.FOOD,
+            user=self.employee,
+            amount=Decimal('75.00'),
+            description='Dinner meeting',
+        )
+        Claim.objects.create(
+            claim_id='CLM-OTHER-11',
+            title='Office Supplies',
+            claim_types=Claim.ClaimTypes.OFFICE_USE,
+            user=self.employee,
+            amount=Decimal('25.00'),
+            description='Pens and pads',
+        )
+
+        self.client.force_login(self.employee)
+        my_resp = self.client.get(reverse('expenses:my_claims'), {'q': 'SEARCH-99'})
+        self.assertEqual(my_resp.status_code, 200)
+        self.assertEqual(
+            [c.claim_id for c in my_resp.context['page_obj']],
+            ['CLM-SEARCH-99'],
+        )
+
+        self.client.force_login(self.manager)
+        mgr_resp = self.client.get(reverse('expenses:manager_pending_list'), {'q': 'CLM-OTHER-11'})
+        self.assertEqual(mgr_resp.status_code, 200)
+        self.assertEqual(
+            [c.claim_id for c in mgr_resp.context['page_obj']],
+            ['CLM-OTHER-11'],
+        )

@@ -165,7 +165,8 @@ def logout_view(request):
 def _apply_claim_search(queryset, search_query, *, include_user=True):
     """Filter a claim queryset by a case-insensitive search string."""
     search_filter = (
-        Q(title__icontains=search_query)
+        Q(claim_id__icontains=search_query)
+        | Q(title__icontains=search_query)
         | Q(claim_types__icontains=search_query)
         | Q(description__icontains=search_query)
         | Q(amount__icontains=search_query)
@@ -260,10 +261,14 @@ def claim_submit_view(request):
     if request.method == 'POST':
         form = ClaimForm(request.POST)
 
+        claim_id = request.POST.get('claim_id', '').strip()
         title = request.POST.get('title', '').strip()
         claim_type = request.POST.get('claim_types', '').strip()
         amount_raw = request.POST.get('amount', '').strip()
         description = request.POST.get('description', '').strip()
+
+        if not claim_id and 'claim_id' not in form.errors:
+            form.add_error('claim_id', 'Claim ID is required.')
 
         if not title and 'title' not in form.errors:
             form.add_error('title', 'Title is required.')
@@ -675,7 +680,7 @@ def download_claim_template_view(request):
     sheet = workbook.active
     sheet.title = 'Claims'
 
-    headers = ['title', 'claim_types', 'amount', 'description']
+    headers = ['claim_id', 'title', 'claim_types', 'amount', 'description']
     mandatory_fill = PatternFill(
         start_color='DC3545',
         end_color='DC3545',
@@ -689,7 +694,7 @@ def download_claim_template_view(request):
         cell.font = mandatory_font
 
     claim_type_choices = Claim.ClaimTypes.values
-    sheet.append(['Client Lunch', Claim.ClaimTypes.FOOD.value, 45.50, 'Lunch meeting with client'])
+    sheet.append(['CLM-001', 'Client Lunch', Claim.ClaimTypes.FOOD.value, 45.50, 'Lunch meeting with client'])
 
     claim_type_col_letter = get_column_letter(headers.index('claim_types') + 1)
     _add_excel_dropdown(
@@ -700,10 +705,11 @@ def download_claim_template_view(request):
         error_title='Invalid Claim Type',
     )
 
-    sheet.column_dimensions['A'].width = 25
-    sheet.column_dimensions['B'].width = 20
-    sheet.column_dimensions['C'].width = 15
-    sheet.column_dimensions['D'].width = 40
+    sheet.column_dimensions['A'].width = 18
+    sheet.column_dimensions['B'].width = 25
+    sheet.column_dimensions['C'].width = 20
+    sheet.column_dimensions['D'].width = 15
+    sheet.column_dimensions['E'].width = 40
 
     response = HttpResponse(
         content_type='application/vnd.openxmlformats-officedocument.spreadsheetml.sheet'
@@ -831,7 +837,7 @@ def bulk_create_claims_view(request):
         except Exception as exc:
             return _early_error(f'Could not read the uploaded file: {exc}')
 
-        required_columns = ['title', 'claim_types', 'amount', 'description']
+        required_columns = ['claim_id', 'title', 'claim_types', 'amount', 'description']
         missing_columns = [col for col in required_columns if col not in columns]
         if missing_columns:
             return _early_error(
@@ -843,6 +849,18 @@ def bulk_create_claims_view(request):
 
         prefetch_related_objects([request.user], 'groups')
         valid_types = {val.lower(): val for val in Claim.ClaimTypes.values}
+        candidate_ids = {
+            _clean_cell_text(row.get('claim_id'))
+            for row in records
+            if _clean_cell_text(row.get('claim_id'))
+        }
+        existing_claim_ids = set(
+            Claim.objects.filter(claim_id__in=candidate_ids).values_list(
+                'claim_id',
+                flat=True,
+            )
+        )
+        seen_claim_ids = set()
         route_superadmin = (
             is_manager(request.user) or is_finance_manager(request.user)
         ) and not is_superadmin(request.user)
@@ -854,12 +872,24 @@ def bulk_create_claims_view(request):
 
         for idx, row in enumerate(records, start=1):
             excel_row = row['_row']
+            claim_id = _clean_cell_text(row.get('claim_id'))
             title = _clean_cell_text(row.get('title'))
             raw_type = _clean_cell_text(row.get('claim_types'))
             raw_amount = _clean_cell_text(row.get('amount'))
             description = _clean_cell_text(row.get('description'))
 
             errors_for_row = []
+            if not claim_id:
+                errors_for_row.append('Claim ID is mandatory.')
+            elif len(claim_id) > 50:
+                errors_for_row.append('Claim ID must be 50 characters or fewer.')
+            elif claim_id in seen_claim_ids:
+                errors_for_row.append(f'Duplicate claim_id "{claim_id}" in uploaded file.')
+            elif claim_id in existing_claim_ids:
+                errors_for_row.append(f'Claim ID "{claim_id}" already exists.')
+            else:
+                seen_claim_ids.add(claim_id)
+
             if not title:
                 errors_for_row.append('Title is mandatory.')
 
@@ -889,6 +919,7 @@ def bulk_create_claims_view(request):
                 row_errors.append(
                     {
                         'row': excel_row,
+                        'claim_id': claim_id or '-',
                         'title': title or '-',
                         'claim_types': raw_type or '-',
                         'amount': raw_amount or '-',
@@ -898,6 +929,7 @@ def bulk_create_claims_view(request):
                 )
             else:
                 claim = Claim(
+                    claim_id=claim_id,
                     title=title,
                     claim_types=claim_type,
                     user=request.user,
@@ -1086,6 +1118,7 @@ def bulk_upload_errors_view(request):
             item
             for item in row_errors
             if q_lower in str(item['row']).lower()
+            or q_lower in item.get('claim_id', '').lower()
             or q_lower in item['title'].lower()
             or q_lower in item['claim_types'].lower()
             or q_lower in item['amount'].lower()
@@ -1182,7 +1215,7 @@ def _export_pending_claims_excel(
 
     for claim in claims:
         row = [
-            claim.pk,
+            claim.claim_id,
             claim.title,
             claim.get_claim_types_display(),
             claim.user.get_username(),
@@ -1216,7 +1249,7 @@ def _export_pending_claims_excel(
     )
 
     column_widths = {
-        'claim_id': 12,
+        'claim_id': 18,
         'title': 26,
         'claim_types': 18,
         'submitted_by': 18,
@@ -1404,27 +1437,17 @@ def _handle_bulk_decisions_upload(
             raw_amount = _clean_cell_text(row.get('amount')) or '-'
 
             row_issues = []
-            claim_id = None
-            if not raw_id:
+            claim_id = raw_id
+            if not claim_id:
                 row_issues.append('claim_id is required.')
+            elif len(claim_id) > 50:
+                row_issues.append('claim_id must be 50 characters or fewer.')
+            elif claim_id in seen_claim_ids:
+                row_issues.append(
+                    f'Duplicate claim_id "{claim_id}" in uploaded file.'
+                )
             else:
-                try:
-                    decimal_id = Decimal(raw_id)
-                    if (
-                        decimal_id != decimal_id.to_integral_value()
-                        or decimal_id <= 0
-                    ):
-                        row_issues.append(f'claim_id "{raw_id}" must be a positive integer.')
-                    else:
-                        claim_id = int(decimal_id)
-                        if claim_id in seen_claim_ids:
-                            row_issues.append(
-                                f'Duplicate claim_id {claim_id} in uploaded file.'
-                            )
-                        else:
-                            seen_claim_ids.add(claim_id)
-                except (InvalidOperation, ValueError):
-                    row_issues.append(f'Invalid claim_id "{raw_id}".')
+                seen_claim_ids.add(claim_id)
 
             action_key = raw_action.lower()
             decision = None
@@ -1442,7 +1465,8 @@ def _handle_bulk_decisions_upload(
                 row_errors.append(
                     {
                         'row': excel_row,
-                        'title': f'#{raw_id or "?"} - {title}',
+                        'claim_id': claim_id or '-',
+                        'title': title,
                         'claim_types': raw_action,
                         'amount': raw_amount,
                         'description': _clean_cell_text(row.get('current_status')) or '-',
@@ -1528,11 +1552,11 @@ def _handle_bulk_decisions_upload(
         with transaction.atomic():
             claim_ids = sorted({item['claim_id'] for item in parsed_rows})
             locked_claims = {
-                claim.pk: claim
+                claim.claim_id: claim
                 for claim in Claim.objects.select_for_update()
                 .select_related('user')
                 .prefetch_related('user__groups')
-                .filter(pk__in=claim_ids)
+                .filter(claim_id__in=claim_ids)
             }
 
             for item in parsed_rows:
@@ -1541,11 +1565,12 @@ def _handle_bulk_decisions_upload(
                     row_errors.append(
                         {
                             'row': item['row'],
-                            'title': f"#{item['claim_id']}",
+                            'claim_id': item['claim_id'],
+                            'title': '-',
                             'claim_types': item['raw_action'],
                             'amount': '-',
                             'description': '-',
-                            'errors': f"Claim #{item['claim_id']} does not exist.",
+                            'errors': f'Claim "{item["claim_id"]}" does not exist.',
                         }
                     )
                     continue
@@ -1565,7 +1590,8 @@ def _handle_bulk_decisions_upload(
                     row_errors.append(
                         {
                             'row': item['row'],
-                            'title': f'#{claim.pk} - {claim.title}',
+                            'claim_id': claim.claim_id,
+                            'title': claim.title,
                             'claim_types': item['raw_action'],
                             'amount': str(claim.amount),
                             'description': claim.get_status_display(),
@@ -1581,7 +1607,8 @@ def _handle_bulk_decisions_upload(
                     row_errors.append(
                         {
                             'row': item['row'],
-                            'title': f'#{claim.pk} - {claim.title}',
+                            'claim_id': claim.claim_id,
+                            'title': claim.title,
                             'claim_types': item['raw_action'],
                             'amount': str(claim.amount),
                             'description': claim.get_status_display(),
