@@ -47,7 +47,10 @@ def _postgres_from_url(url):
         'PASSWORD': unquote(parsed.password or ''),
         'HOST': parsed.hostname or '',
         'PORT': str(parsed.port or '5432'),
-        'CONN_MAX_AGE': 0,
+        # Reuse the connection across requests on a warm Vercel instance;
+        # health checks discard connections the pooler has closed.
+        'CONN_MAX_AGE': 60,
+        'CONN_HEALTH_CHECKS': True,
         'DISABLE_SERVER_SIDE_CURSORS': True,
         'OPTIONS': options,
     }
@@ -120,13 +123,7 @@ TEMPLATES = [
                 'django.contrib.auth.context_processors.auth',
                 'django.contrib.messages.context_processors.messages',
                 'expenses.context_processors.role_flags',
-                'expenses.context_processors.Total_count',
-                'expenses.context_processors.Approved_count',
-                'expenses.context_processors.Rejected_count',
-                'expenses.context_processors.Pending_count',
-                'expenses.context_processors.pending_manager_count',
-                'expenses.context_processors.pending_finance_count',
-                'expenses.context_processors.pending_superadmin_count',
+                'expenses.context_processors.claim_counts',
             ],
         },
     },

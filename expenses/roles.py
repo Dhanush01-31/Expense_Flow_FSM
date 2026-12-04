@@ -8,10 +8,15 @@ def _normalized_group_names(user):
     """Return normalized group names for an authenticated user."""
     if not user or not user.is_authenticated:
         return set()
-    return {
-        group.name.strip().lower().replace('_', ' ').replace('-', ' ')
-        for group in user.groups.all()
-    }
+    # Memoize on the user instance so role checks run one query per request, not one each.
+    cached = getattr(user, '_normalized_group_names_cache', None)
+    if cached is None:
+        cached = {
+            group.name.strip().lower().replace('_', ' ').replace('-', ' ')
+            for group in user.groups.all()
+        }
+        user._normalized_group_names_cache = cached
+    return cached
 
 
 def is_manager(user):

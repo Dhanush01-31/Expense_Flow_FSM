@@ -484,7 +484,7 @@ class BulkUploadClaimsAndProgressTests(TestCase):
         )
 
         with self.assertLogs('expenses', level='INFO'):
-            with self.assertNumQueries(12):
+            with self.assertNumQueries(13):
                 resp = self.client.post(
                     reverse('expenses:manager_bulk_decisions'),
                     {'file': upload},

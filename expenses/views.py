@@ -12,7 +12,7 @@ from django.contrib.auth import login, logout
 from django.contrib.auth.decorators import login_required
 from django.core.cache import cache
 from django.core.paginator import Paginator
-from django.db import transaction
+from django.db import OperationalError, connection, transaction
 from django.db.models import Count, Q, Sum, prefetch_related_objects
 from django.db.models.functions import Coalesce
 from django.http import HttpResponse, JsonResponse
@@ -1554,6 +1554,10 @@ def _handle_bulk_decisions_upload(
 
     try:
         with transaction.atomic():
+            # Fail fast instead of hanging until the Vercel timeout if rows are locked.
+            # SET LOCAL is used because Neon's pooler ignores connection-level options.
+            with connection.cursor() as cursor:
+                cursor.execute("SET LOCAL lock_timeout = '10s'")
             claim_ids = sorted({item['claim_id'] for item in parsed_rows})
             claim_qs = Claim.objects.select_for_update(of=('self',)).filter(
                 claim_id__in=claim_ids
@@ -1648,6 +1652,18 @@ def _handle_bulk_decisions_upload(
                 )
     except _BulkDecisionRollback:
         pass
+    except OperationalError as exc:
+        logger.warning(
+            'Bulk decision upload lock timeout | stage=%s user=%s error=%s',
+            stage,
+            request.user.get_username(),
+            exc,
+        )
+        return _early_error(
+            'Some of these claims are being updated by another request right now. '
+            'Nothing was changed. Please try the upload again in a moment.',
+            status=409,
+        )
 
     _set_upload_progress(
         request.user.id,
